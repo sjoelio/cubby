@@ -1446,12 +1446,12 @@ func (m *model) updateQuery(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(cmd, m.fetchForCompletion())
 		}
 		return m, nil
-	case "ctrl+n":
+	case "ctrl+n", "down":
 		if len(items) > 0 {
 			m.suggIdx = (m.suggIdx + 1) % len(items)
 			return m, nil
 		}
-	case "ctrl+p", "shift+tab":
+	case "ctrl+p", "shift+tab", "up":
 		if len(items) > 0 {
 			m.suggIdx = (m.suggIdx + len(items) - 1) % len(items)
 			return m, nil
@@ -2427,7 +2427,7 @@ func (m *model) viewStatus() string {
 		}
 		hints = []string{key("⌘↵ ^R", "run"), clear, key("enter", "new line"), key("esc", "back")}
 		if len(m.queryCompletions().items) > 0 {
-			hints = []string{key("tab", "complete"), key("^N ^P ⇧⇥", "pick"), key("esc", "hide"), key("⌘↵ ^R", "run"), clear}
+			hints = []string{key("tab", "complete"), key("↑ ↓", "pick"), key("esc", "hide"), key("⌘↵ ^R", "run"), clear}
 		}
 	case m.focus == focusSearch:
 		hints = []string{key("enter", "open"), key("↑ ↓", "pick"), key("esc", "clear")}
