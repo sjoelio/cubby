@@ -1,0 +1,702 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+const (
+	kindTable    = "table"
+	kindColumn   = "column"
+	kindKeyword  = "keyword"
+	kindType     = "type"
+	kindFunction = "function"
+)
+
+// suggestion is one thing that can replace the word at the cursor.
+type suggestion struct {
+	text, kind string
+}
+
+// completionSet is what can replace the word at the cursor.
+type completionSet struct {
+	prefix     string // the text before the cursor that accepting replaces
+	tail       string // the text after the cursor that accepting replaces
+	items      []suggestion
+	spaceAfter bool       // nothing follows on the line, so a keyword can bring its space
+	need       []*dbTable // tables in the statement whose columns are not read yet
+}
+
+var plainIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// identText is the text to insert for a name, quoted when SQL needs it.
+func (d dialect) identText(name string) string {
+	if !plainIdentRe.MatchString(name) || (d == dPostgres && name != strings.ToLower(name)) || d.reserved()[strings.ToUpper(name)] {
+		return d.quote(name)
+	}
+	return name
+}
+
+// nameText is the text to insert for one part of a name. Once a quote is open, the
+// name stays quoted.
+func (d dialect) nameText(name string, quoted bool) string {
+	if quoted {
+		return d.quote(name)
+	}
+	return d.identText(name)
+}
+
+// completionText is the text to insert for a table.
+func (t *dbTable) completionText(quoted bool) string {
+	if t.qualified {
+		return t.d.nameText(t.schema, quoted) + "." + t.d.nameText(t.base, quoted)
+	}
+	return t.d.nameText(t.base, quoted)
+}
+
+// knownColumns returns the columns of a table, opened or not.
+func (t *dbTable) knownColumns() []string {
+	if t.loaded {
+		return t.columns
+	}
+	return t.listedColumns
+}
+
+// How well a typed word matches a name, best first.
+const (
+	matchNone = iota
+	matchExact
+	matchPrefix
+	matchPart
+	matchInside
+)
+
+// matchName compares a lower-case word with a name. An empty word matches every
+// name. Inside a name, a word matches at the start of a snake_case part, or anywhere
+// once it has two letters.
+func matchName(word, name string) int {
+	if word == "" {
+		return matchPrefix
+	}
+	name = strings.ToLower(name)
+	switch {
+	case name == word:
+		return matchExact
+	case strings.HasPrefix(name, word):
+		return matchPrefix
+	}
+	at := strings.Index(name, word)
+	if at < 0 {
+		return matchNone
+	}
+	for i := at; ; {
+		if r, _ := utf8.DecodeLastRuneInString(name[:i]); !isWordRune(r) || r == '_' {
+			return matchPart
+		}
+		next := strings.Index(name[i+1:], word)
+		if next < 0 {
+			break
+		}
+		i += 1 + next
+	}
+	if len(word) >= 2 {
+		return matchInside
+	}
+	return matchNone
+}
+
+// bestMatch returns the better of two match results.
+func bestMatch(a, b int) int {
+	if a == matchNone || (b != matchNone && b < a) {
+		return b
+	}
+	return a
+}
+
+// candidate is a name with how it matched the typed word.
+type candidate struct {
+	suggestion
+	rank int
+}
+
+func byRank(a, b candidate) int { return a.rank - b.rank }
+
+// spot describes what fits at the cursor.
+type spot struct {
+	words      []string // keywords that fit here
+	wordsAlone bool     // words show before anything is typed
+	tables     bool     // a table name goes here, so no other keyword fits
+	noWords    bool     // no keyword fits, even when typed
+	columns    bool     // the columns of refs fit here
+	refs       []tableRef
+}
+
+// spotAt works out what fits at the cursor from the tokens around it.
+func (s *scan) spotAt() spot {
+	top := len(s.chain) - 1
+	scope := s.chain[top]
+	before := s.inScope(scope, true)
+
+	var out spot
+	for i := top; i >= 0; i-- {
+		found, _ := s.walk(s.inScope(s.chain[i], false), s.chain[i])
+		out.refs = append(out.refs, found...)
+	}
+	if ref, ok := s.colList[scope]; ok {
+		out.refs, out.columns, out.noWords = []tableRef{ref}, true, true
+		return out
+	}
+
+	var prev string
+	if len(before) > 0 {
+		prev = before[len(before)-1].keyword()
+	}
+	_, end := s.walk(before, scope)
+	switch end {
+	case listNeedName:
+		switch prev {
+		case "IF":
+			out.words, out.wordsAlone, out.noWords = nextWords["IF"], true, false
+		case "NOT":
+			out.words, out.wordsAlone = []string{"EXISTS"}, true
+		default:
+			out.tables, out.words = true, slotWords
+		}
+		return out
+	case listNeedAlias:
+		out.noWords = true
+		return out
+	case listAfterName:
+		out.words, out.wordsAlone = s.wordsAfterTable(), true
+		return out
+	}
+
+	if s.first == "ALTER" && len(before) > 1 {
+		if prev == "COLUMN" {
+			out.columns = true
+			return out
+		}
+		if next, ok := alterNextWords[prev]; ok {
+			out.words, out.wordsAlone = next, true
+			return out
+		}
+	}
+	if next, ok := nextWords[prev]; ok {
+		out.words, out.wordsAlone = next, true
+		return out
+	}
+
+	if len(before) == 0 {
+		if top == 0 {
+			out.words = startWords
+			return out
+		}
+		switch s.scopes[scope].opener.keyword() {
+		case "FROM", "JOIN", "EXISTS", "AS":
+			out.words, out.wordsAlone = []string{"SELECT"}, true
+			return out
+		case "IN":
+			out.words, out.columns = []string{"SELECT"}, true
+			return out
+		}
+	}
+
+	clause := s.clauseAt(top)
+	if clause == "" {
+		if s.first == "CREATE" || s.first == "ALTER" {
+			out.words = slices.Concat(s.d.words().types, ddlBodyWords)
+		}
+		return out
+	}
+	if followsValue(before, s.d) {
+		out.words = clauseNext[clause]
+		out.wordsAlone = clause != "SET" || len(out.refs) > 0 // Else a session setting.
+		if s.inCase(before) {
+			out.words = slices.Concat(caseNext, out.words)
+		}
+		return out
+	}
+	functions := s.d.words().functions
+	switch clause {
+	case "SELECT":
+		out.columns = true
+		out.words = slices.Concat([]string{"DISTINCT"}, functions, exprWords)
+	case "WHERE", "ON", "HAVING", "SET":
+		out.columns = true
+		out.words = slices.Concat(exprWords, functions)
+	case "GROUP BY", "ORDER BY", "PARTITION BY", "RETURNING":
+		out.columns = true
+		out.words = functions
+	case "VALUES":
+		out.words = slices.Concat(valueWords, functions)
+	case "FROM":
+		out.words = clauseNext["FROM"]
+	}
+	return out
+}
+
+func (s *scan) wordsAfterTable() []string {
+	switch s.lastIntro {
+	case "JOIN", "STRAIGHT_JOIN":
+		return afterJoinWords
+	case "INTO":
+		return afterIntoWords
+	case "UPDATE":
+		if s.d == dMySQL { // Only MySQL joins right after the table being updated.
+			return slices.Concat([]string{"SET", "AS"}, joinWords)
+		}
+		return []string{"SET", "AS"}
+	case "TABLE", "TRUNCATE":
+		if s.first == "ALTER" {
+			return afterAlterWords
+		}
+		return afterDropWords
+	case "FROM":
+		// DELETE FROM names one table: its joins have to wait for USING.
+		if len(s.chain) == 1 && s.first == "DELETE" && len(s.toks) > 1 && s.toks[1].keyword() == "FROM" {
+			return afterDeleteWords
+		}
+		return afterFromWords
+	}
+	return nil
+}
+
+// inCase reports a CASE that has not ended yet.
+func (s *scan) inCase(toks []token) bool {
+	open := 0
+	for _, t := range toks {
+		switch t.keyword() {
+		case "CASE":
+			open++
+		case "END":
+			open--
+		}
+	}
+	return open > 0
+}
+
+// findTable returns the table a name refers to. Without a schema, the session's
+// default schema wins.
+func findTable(tables []*dbTable, schema, name string) *dbTable {
+	var other *dbTable
+	for _, t := range tables {
+		if !strings.EqualFold(t.base, name) || (schema != "" && !strings.EqualFold(t.schema, schema)) {
+			continue
+		}
+		if !t.qualified {
+			return t
+		}
+		if other == nil {
+			other = t
+		}
+	}
+	return other
+}
+
+// qualifierTable resolves what comes before a dot: an alias or a table in the
+// statement, or else a table anywhere.
+func qualifierTable(parts []string, refs []tableRef, tables []*dbTable) *dbTable {
+	name := parts[len(parts)-1]
+	if len(parts) > 1 {
+		return findTable(tables, parts[len(parts)-2], name)
+	}
+	for _, r := range refs {
+		if strings.EqualFold(r.alias, name) {
+			return findTable(tables, r.schema, r.name)
+		}
+	}
+	for _, r := range refs {
+		if strings.EqualFold(r.name, name) {
+			return findTable(tables, r.schema, r.name)
+		}
+	}
+	return findTable(tables, "", name)
+}
+
+// completions returns what could replace the word being typed. before and after
+// are the query text on each side of the cursor.
+func completions(before, after string, tables []*dbTable, d dialect) completionSet {
+	var out completionSet
+	toks, end, openAt := d.lex(before)
+	var word string // the typed part of the name, without its quote
+	quoted := false
+	switch end {
+	case endString, endComment:
+		return out
+	case endIdent:
+		out.prefix = before[openAt:]
+		if strings.Contains(out.prefix, "\n") {
+			return completionSet{}
+		}
+		quoted = true
+		q := string(d.identQuote())
+		word = strings.ReplaceAll(out.prefix[1:], q+q, q)
+		// A closing quote on this line belongs to the name being replaced.
+		line, _, _ := strings.Cut(after, "\n")
+		if i := strings.Index(line, q); i >= 0 {
+			out.tail = after[:i+1]
+		}
+	default:
+		out.prefix = before[len(strings.TrimRightFunc(before, isWordRune)):]
+		word = out.prefix
+		out.tail = after[:len(after)-len(strings.TrimLeftFunc(after, isWordRune))]
+		if out.prefix == "" {
+			if out.tail != "" {
+				return completionSet{} // Before a word: nothing was typed to complete.
+			}
+		} else {
+			if r, _ := utf8.DecodeRuneInString(out.prefix); unicode.IsDigit(r) {
+				return completionSet{}
+			}
+			toks = toks[:len(toks)-1]
+		}
+	}
+	rest := after[len(out.tail):]
+	out.spaceAfter = out.tail == "" && (rest == "" || rest[0] == '\n')
+
+	// Names ending in a dot qualify the word being typed.
+	var qualifier []string
+	for len(toks) >= 2 && toks[len(toks)-1].isPunct(".") && toks[len(toks)-2].isName(d) {
+		qualifier = append([]string{toks[len(toks)-2].text}, qualifier...)
+		toks = toks[:len(toks)-2]
+	}
+
+	lastKeywordLower := false
+	for i := len(toks) - 1; i >= 0; i-- {
+		if toks[i].kind == tokWord && d.words().has[toks[i].keyword()] {
+			lastKeywordLower = toks[i].text == strings.ToLower(toks[i].text)
+			break
+		}
+	}
+
+	afterToks, _, _ := d.lex(rest)
+	sp := newScan(slices.Concat(toks, afterToks), len(toks), d).spotAt()
+
+	// The columns of every table in the statement are read before they are asked for.
+	var resolved []*dbTable
+	for _, r := range sp.refs {
+		if t := findTable(tables, r.schema, r.name); t != nil && !slices.Contains(resolved, t) {
+			resolved = append(resolved, t)
+		}
+	}
+	var named *dbTable // what a qualifier refers to
+	if qualifier != nil {
+		named = qualifierTable(qualifier, sp.refs, tables)
+	}
+	for _, t := range append(slices.Clone(resolved), named) {
+		if t != nil && !t.loaded && !t.columnsAsked && !slices.Contains(out.need, t) {
+			out.need = append(out.need, t)
+		}
+	}
+
+	lower := strings.ToLower(word)
+	columnsOf := func(ts ...*dbTable) []candidate {
+		var cs []candidate
+		for _, t := range ts {
+			for _, c := range t.knownColumns() {
+				if rank := matchName(lower, c); rank != matchNone {
+					cs = append(cs, candidate{suggestion{d.nameText(c, quoted), kindColumn}, rank})
+				}
+			}
+		}
+		return cs
+	}
+	matchingTables := func() []candidate {
+		var cs []candidate
+		for _, t := range tables {
+			if rank := bestMatch(matchName(lower, t.base), matchName(lower, t.name)); rank != matchNone {
+				cs = append(cs, candidate{suggestion{t.completionText(quoted), kindTable}, rank})
+			}
+		}
+		return cs
+	}
+	tablesInSchema := func(schema string) []candidate {
+		var cs []candidate
+		for _, t := range tables {
+			if !strings.EqualFold(t.schema, schema) {
+				continue
+			}
+			if rank := matchName(lower, t.base); rank != matchNone {
+				cs = append(cs, candidate{suggestion{d.nameText(t.base, quoted), kindTable}, rank})
+			}
+		}
+		return cs
+	}
+	// Follow the case the user is typing in, or else that of their last keyword.
+	wordCase := func(w string) string {
+		if (word != "" && word == lower) || (word == "" && lastKeywordLower) {
+			return strings.ToLower(w)
+		}
+		return w
+	}
+
+	var primary, secondary []candidate
+	var fitting, others []suggestion
+	if qualifier != nil {
+		// After a dot: columns of what it names, or the tables of a schema.
+		if named != nil && !sp.tables {
+			primary = columnsOf(named)
+		}
+		if len(qualifier) == 1 {
+			primary = append(primary, tablesInSchema(qualifier[0])...)
+		}
+	} else {
+		switch {
+		case sp.tables:
+			primary = matchingTables()
+		case sp.columns:
+			primary = columnsOf(resolved...)
+		}
+		if !sp.tables && word != "" {
+			secondary = matchingTables()
+		}
+		if !quoted && !sp.noWords && (word != "" || sp.wordsAlone) {
+			for _, w := range sp.words {
+				if kind := d.words().kindOf(w); kind != "" && wordFits(w, lower) {
+					fitting = append(fitting, suggestion{wordCase(w), kind})
+				}
+			}
+			if word != "" && !sp.tables {
+				for _, it := range d.words().all {
+					if strings.HasPrefix(strings.ToLower(it.text), lower) {
+						others = append(others, suggestion{wordCase(it.text), it.kind})
+					}
+				}
+			}
+		}
+	}
+
+	// Rank: names that start with the word, words that fit, other words, tables that
+	// start with it, then names that only contain it. A table is rarely meant outside
+	// a table's place, so there it must start with the word.
+	slices.SortStableFunc(primary, byRank)
+	slices.SortStableFunc(secondary, byRank)
+	var items []suggestion
+	take := func(cs []candidate, starts bool) {
+		for _, c := range cs {
+			if (c.rank == matchExact || c.rank == matchPrefix) == starts {
+				items = append(items, c.suggestion)
+			}
+		}
+	}
+	take(primary, true)
+	items = append(items, fitting...)
+	items = append(items, others...)
+	take(secondary, true)
+	take(primary, false)
+
+	// Drop what is already typed, and repeats. Comparing the text to insert keeps a
+	// name that still needs its quotes: typing Users is not the same as "Users".
+	typed := out.prefix + out.tail
+	seen := map[string]bool{}
+	for _, it := range items {
+		key := strings.ToLower(it.text)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if strings.EqualFold(it.text, typed) {
+			if out.tail != "" {
+				out.items = nil // The cursor is inside a word that is already right.
+				return out
+			}
+			continue
+		}
+		out.items = append(out.items, it)
+	}
+	return out
+}
+
+// queryState reads the completions at the SQL box's cursor, even while hidden.
+func (m *model) queryState() completionSet {
+	lines := strings.Split(m.query.Value(), "\n")
+	row := m.query.Line()
+	if row >= len(lines) {
+		return completionSet{}
+	}
+	info := m.query.LineInfo()
+	current := []rune(lines[row])
+	col := min(info.StartColumn+info.ColumnOffset, len(current))
+	before := strings.Join(append(lines[:row:row], string(current[:col])), "\n")
+	after := strings.Join(append([]string{string(current[col:])}, lines[row+1:]...), "\n")
+	return completions(before, after, m.tables, m.dialect())
+}
+
+// queryCompletions returns what the SQL box offers at its cursor.
+func (m *model) queryCompletions() completionSet {
+	if m.suggHidden {
+		return completionSet{}
+	}
+	return m.queryState()
+}
+
+// acceptCompletion replaces the word being typed with item. A keyword brings its
+// space, so that what follows it is offered at once.
+func (m *model) acceptCompletion(c completionSet, item suggestion) tea.Cmd {
+	for range []rune(c.tail) {
+		m.query, _ = m.query.Update(tea.KeyMsg{Type: tea.KeyDelete})
+	}
+	for range []rune(c.prefix) {
+		m.query, _ = m.query.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	addSpace := c.spaceAfter && (item.kind == kindKeyword || item.kind == kindType)
+	text := item.text
+	if addSpace {
+		text += " "
+	}
+	// Paste keeps the textarea from reading words like "end" or "left" as keys.
+	var cmd tea.Cmd
+	m.query, cmd = m.query.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text), Paste: true})
+	m.suggIdx, m.suggHidden, m.suggSpace = 0, !addSpace, addSpace
+	return cmd
+}
+
+// absorbAddedSpace keeps habits working after a keyword brought its own space: a
+// typed space is not doubled, and punctuation closes up to the word. It reports
+// whether nothing is left of msg.
+func (m *model) absorbAddedSpace(msg tea.KeyMsg) (tea.KeyMsg, bool) {
+	if !m.suggSpace {
+		return msg, false
+	}
+	m.suggSpace = false
+	if msg.Paste || (msg.Type != tea.KeyRunes && msg.Type != tea.KeySpace) || len(msg.Runes) == 0 {
+		return msg, false
+	}
+	switch msg.Runes[0] {
+	case ' ':
+		msg.Runes = msg.Runes[1:]
+		return msg, len(msg.Runes) == 0
+	case ';', ',', ')':
+		m.query, _ = m.query.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	return msg, false
+}
+
+// columnsMsg carries columns read for completion.
+type columnsMsg struct {
+	columns map[*dbTable][]string
+}
+
+// fetchColumns reads the columns of tables the statement names, once per table.
+// Failing leaves those tables without column completion until the next reload: it
+// must not interrupt typing.
+func (m *model) fetchColumns() tea.Cmd {
+	need := m.queryState().need
+	if len(need) == 0 || m.db == nil {
+		return nil
+	}
+	type target struct {
+		table               *dbTable
+		query, schema, base string
+	}
+	targets := make([]target, len(need))
+	for i, t := range need {
+		t.columnsAsked = true
+		targets[i] = target{t, t.d.columnsSQL(), t.schema, t.base}
+	}
+	db, parent := m.db, m.asideCtx
+	return m.spawn(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+		defer cancel()
+		found := map[*dbTable][]string{}
+		for _, t := range targets {
+			rows, err := db.QueryAside(ctx, t.query, t.schema, t.base)
+			if err != nil {
+				continue
+			}
+			if _, data, _, err := readRows(rows, 0, nil); err == nil {
+				names := make([]string, len(data))
+				for i, r := range data {
+					names[i] = r[0]
+				}
+				found[t.table] = names
+			}
+		}
+		return columnsMsg{found}
+	})
+}
+
+// applyColumns stores columns that were read. The list changes under the cursor, so
+// the selection returns to its top.
+func (m *model) applyColumns(msg columnsMsg) {
+	for t, names := range msg.columns {
+		t.listedColumns = names
+	}
+	if len(msg.columns) > 0 {
+		m.suggIdx = 0
+	}
+}
+
+// viewQueryHeader is the SQL label, with the selected completion's place in the list.
+func (m *model) viewQueryHeader() string {
+	label := muted.Render("SQL")
+	items := m.queryCompletions().items
+	if len(items) == 0 {
+		return label
+	}
+	return label + muted.Render(fmt.Sprintf("  %d/%d", m.suggIdx%len(items)+1, len(items)))
+}
+
+const (
+	popupRows      = 6
+	popupNameWidth = 44
+	popupKindWidth = 8 // "function"
+)
+
+// withCompletions draws the completion list over the rows above the SQL box, lined
+// up with the word being typed. The textarea does not tell how far it has scrolled,
+// so the list sits above the box rather than next to the cursor's row.
+func (m *model) withCompletions(view string) string {
+	if m.focus != focusQuery {
+		return view
+	}
+	set := m.queryCompletions()
+	if len(set.items) == 0 {
+		return view
+	}
+	const padding = 3 // around the name, and between it and the kind
+	left := sidebarWidth + 1
+	boxWidth := m.w - sidebarWidth - 2
+	selected := m.suggIdx % len(set.items)
+	rows := min(popupRows, len(set.items), m.gridHeight()-1)
+	first := max(selected-rows+1, 0)
+	shown := set.items[first : first+rows]
+
+	// A name comes from the server, so it must not reach the terminal as it is.
+	nameWidth := 1
+	for _, it := range shown {
+		nameWidth = max(nameWidth, lipgloss.Width(cleanCell(it.text)))
+	}
+	nameWidth = min(nameWidth, popupNameWidth, boxWidth-popupKindWidth-padding)
+	width := nameWidth + popupKindWidth + padding
+
+	gutter := max(boxWidth-m.query.Width(), 0)
+	x := left + gutter + m.query.LineInfo().CharOffset - lipgloss.Width(set.prefix)
+	x = max(min(x, m.w-1-width), left)
+
+	lines := strings.Split(view, "\n")
+	top := 1 + m.gridHeight() - rows // Below the title, ending on the row above the box.
+	for i, it := range shown {
+		name := fit(cleanCell(it.text), nameWidth)
+		kind := fit(it.kind, popupKindWidth)
+		var row string
+		if first+i == selected {
+			row = lipgloss.NewStyle().Foreground(cInk).Background(cCyan).Bold(true).Render(" " + name + " " + kind + " ")
+		} else {
+			row = fg.Background(cRowBg).Render(" "+name+" ") + muted.Background(cRowBg).Render(kind+" ")
+		}
+		y := top + i
+		lines[y] = ansi.Truncate(lines[y], x, "") + row + ansi.TruncateLeft(lines[y], x+width, "")
+	}
+	return strings.Join(lines, "\n")
+}
