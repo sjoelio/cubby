@@ -396,6 +396,29 @@ func TestServers(t *testing.T) {
 				mustRun(t, m, "ROLLBACK")
 			})
 
+			t.Run("a join completes from foreign keys, and the server accepts it", func(t *testing.T) {
+				m := connected(t, c)
+				press(m, "/")
+				for typed, want := range map[string]string{
+					"SELECT * FROM dbtui_orders o JOIN ": "SELECT * FROM dbtui_orders o JOIN dbtui_users ON dbtui_users.id = o.user_id",
+					"SELECT * FROM dbtui_orders JOIN":    "SELECT * FROM dbtui_orders JOIN dbtui_users ON dbtui_users.id = dbtui_orders.user_id",
+					"select * from dbtui_users u join ":  "select * from dbtui_users u join dbtui_orders on dbtui_orders.user_id = u.id",
+				} {
+					m.query.SetValue("")
+					press(m, typed)
+					press(m, "tab")
+					if got := m.query.Value(); got != want {
+						t.Fatalf("%q gave %q", typed, got)
+					}
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					_, err := queryAll(ctx, m.db, want)
+					cancel()
+					if err != nil {
+						t.Fatalf("%s: %v", want, err)
+					}
+				}
+			})
+
 			t.Run("a column read does not wait for a running statement", func(t *testing.T) {
 				// A session of its own: cancelling the statement can end its session.
 				db, err := openConnection(c)

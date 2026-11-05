@@ -236,6 +236,7 @@ func bodyDepthChange(toks []token, i int) int {
 // tableRef is a table that a statement reads or writes.
 type tableRef struct {
 	schema, name, alias string
+	aliasSQL            string // the alias as it must be written to mean the same
 }
 
 // listEnd says where a list of tables stops when the text runs out inside it.
@@ -442,7 +443,10 @@ func (s *scan) walkList(toks []token, i int, intro string) (next int, refs []tab
 			}
 		}
 		if i < len(toks) && toks[i].isName(s.d) {
-			ref.alias = toks[i].text
+			ref.alias, ref.aliasSQL = toks[i].text, toks[i].text
+			if toks[i].kind == tokIdent {
+				ref.aliasSQL = s.d.quote(toks[i].text)
+			}
 			i++
 		}
 		if named && counted {
@@ -463,6 +467,23 @@ func (s *scan) walkList(toks []token, i int, intro string) (next int, refs []tab
 		}
 		i++
 	}
+}
+
+// fullJoinFits reports whether a whole join, with its condition, can go at the cursor.
+// It cannot when the join's remaining parts already follow, or when the join takes no
+// condition.
+func (s *scan) fullJoinFits(before []token) bool {
+	if s.cur < len(s.toks) {
+		next := s.toks[s.cur]
+		if next.isName(s.d) || slices.Contains([]string{"ON", "USING", "AS"}, next.keyword()) {
+			return false
+		}
+	}
+	i := len(before) - 1
+	for i >= 0 && slices.Contains([]string{"JOIN", "STRAIGHT_JOIN", "LEFT", "RIGHT", "FULL", "INNER", "OUTER"}, before[i].keyword()) {
+		i--
+	}
+	return i < 0 || (before[i].keyword() != "NATURAL" && before[i].keyword() != "CROSS")
 }
 
 // clauseAt returns the last clause keyword in a scope before the cursor. Parentheses

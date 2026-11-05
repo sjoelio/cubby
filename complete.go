@@ -21,6 +21,7 @@ const (
 	kindKeyword  = "keyword"
 	kindType     = "type"
 	kindFunction = "function"
+	kindJoin     = "join"
 )
 
 // suggestion is one thing that can replace the word at the cursor.
@@ -35,6 +36,31 @@ type completionSet struct {
 	items      []suggestion
 	spaceAfter bool       // nothing follows on the line, so a keyword can bring its space
 	need       []*dbTable // tables in the statement whose columns are not read yet
+	needKeys   []*dbTable // tables in the statement whose foreign keys are not read yet
+}
+
+// foreignKey links columns of one table to those of another, in matching order.
+type foreignKey struct {
+	schema, table       string
+	columns             []string
+	refSchema, refTable string
+	refColumns          []string
+}
+
+// foreignKeysFrom groups the rows of foreignKeysSQL into keys.
+func foreignKeysFrom(data [][]string) []foreignKey {
+	var keys []foreignKey
+	var last [3]string
+	for _, r := range data {
+		if id := [3]string{r[1], r[2], r[0]}; len(keys) == 0 || id != last {
+			keys = append(keys, foreignKey{schema: r[1], table: r[2], refSchema: r[4], refTable: r[5]})
+			last = id
+		}
+		k := &keys[len(keys)-1]
+		k.columns = append(k.columns, r[3])
+		k.refColumns = append(k.refColumns, r[6])
+	}
+	return keys
 }
 
 var plainIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -139,6 +165,10 @@ type spot struct {
 	noWords    bool     // no keyword fits, even when typed
 	columns    bool     // the columns of refs fit here
 	refs       []tableRef
+	joinSlot   bool       // the table of a join goes here
+	fullJoin   bool       // a whole join, with its condition, fits here
+	joinFrom   []tableRef // the tables before the cursor, which a join can link to
+	scopeRefs  []tableRef // every table of the cursor's own query
 }
 
 // spotAt works out what fits at the cursor from the tokens around it.
@@ -151,6 +181,9 @@ func (s *scan) spotAt() spot {
 	for i := top; i >= 0; i-- {
 		found, _ := s.walk(s.inScope(s.chain[i], false), s.chain[i])
 		out.refs = append(out.refs, found...)
+		if i == top {
+			out.scopeRefs = found
+		}
 	}
 	if ref, ok := s.colList[scope]; ok {
 		out.refs, out.columns, out.noWords = []tableRef{ref}, true, true
@@ -161,7 +194,8 @@ func (s *scan) spotAt() spot {
 	if len(before) > 0 {
 		prev = before[len(before)-1].keyword()
 	}
-	_, end := s.walk(before, scope)
+	joinFrom, end := s.walk(before, scope)
+	out.joinFrom, out.fullJoin = joinFrom, s.fullJoinFits(before)
 	switch end {
 	case listNeedName:
 		switch prev {
@@ -171,6 +205,7 @@ func (s *scan) spotAt() spot {
 			out.words, out.wordsAlone = []string{"EXISTS"}, true
 		default:
 			out.tables, out.words = true, slotWords
+			out.joinSlot = prev == "JOIN" || prev == "STRAIGHT_JOIN"
 		}
 		return out
 	case listNeedAlias:
@@ -323,6 +358,81 @@ func qualifierTable(parts []string, refs []tableRef, tables []*dbTable) *dbTable
 	return findTable(tables, "", name)
 }
 
+// joinCandidates offers the tables that a foreign key links to the tables before the
+// cursor, each with the join's condition: first the tables they point to, then those
+// that point to them. A table already in the query is left out, except that a table
+// can join itself once.
+func (sp spot) joinCandidates(tables []*dbTable, d dialect, lower string, quoted, lowerWords bool) []candidate {
+	word := func(w string) string {
+		if lowerWords {
+			return strings.ToLower(w)
+		}
+		return w
+	}
+	taken := map[string]bool{} // the names that a new table cannot go by
+	uses := map[*dbTable]int{}
+	for _, r := range sp.scopeRefs {
+		name := r.name
+		if r.alias != "" {
+			name = r.alias
+		}
+		taken[strings.ToLower(name)] = true
+		if t := findTable(tables, r.schema, r.name); t != nil {
+			uses[t]++
+		}
+	}
+	var cs []candidate
+	add := func(r tableRef, from *dbTable, schema, base string, toColumns, fromColumns []string) {
+		to := findTable(tables, schema, base)
+		if to == nil { // Listed nowhere, as for a key to another MySQL database.
+			to = &dbTable{d: d, schema: schema, base: base, qualified: true}
+		}
+		if uses[to] > 0 && (to != from || uses[to] > 1) {
+			return
+		}
+		rank := bestMatch(matchName(lower, to.base), matchName(lower, to.name))
+		if rank == matchNone {
+			return
+		}
+		text, toName := to.completionText(quoted), d.identText(to.base)
+		if taken[strings.ToLower(to.base)] {
+			alias := to.base + "2"
+			for n := 3; taken[strings.ToLower(alias)]; n++ {
+				alias = fmt.Sprintf("%s%d", to.base, n)
+			}
+			toName = d.identText(alias)
+			text += " " + toName
+		}
+		fromName := r.aliasSQL
+		if fromName == "" {
+			fromName = d.identText(from.base)
+		}
+		pairs := make([]string, len(toColumns))
+		for i := range toColumns {
+			pairs[i] = toName + "." + d.identText(toColumns[i]) + " = " + fromName + "." + d.identText(fromColumns[i])
+		}
+		text += " " + word("ON") + " " + strings.Join(pairs, " "+word("AND")+" ")
+		cs = append(cs, candidate{suggestion{text, kindJoin}, rank})
+	}
+	for _, pointing := range []bool{true, false} {
+		for _, r := range sp.joinFrom {
+			from := findTable(tables, r.schema, r.name)
+			if from == nil {
+				continue
+			}
+			for _, k := range from.foreignKeys {
+				switch {
+				case pointing && strings.EqualFold(k.schema, from.schema) && strings.EqualFold(k.table, from.base):
+					add(r, from, k.refSchema, k.refTable, k.refColumns, k.columns)
+				case !pointing && strings.EqualFold(k.refSchema, from.schema) && strings.EqualFold(k.refTable, from.base):
+					add(r, from, k.schema, k.table, k.columns, k.refColumns)
+				}
+			}
+		}
+	}
+	return cs
+}
+
 // completions returns what could replace the word being typed. before and after
 // are the query text on each side of the cursor.
 func completions(before, after string, tables []*dbTable, d dialect) completionSet {
@@ -398,6 +508,11 @@ func completions(before, after string, tables []*dbTable, d dialect) completionS
 			out.need = append(out.need, t)
 		}
 	}
+	for _, t := range resolved {
+		if !t.keysAsked {
+			out.needKeys = append(out.needKeys, t)
+		}
+	}
 
 	lower := strings.ToLower(word)
 	columnsOf := func(ts ...*dbTable) []candidate {
@@ -440,7 +555,7 @@ func completions(before, after string, tables []*dbTable, d dialect) completionS
 		return w
 	}
 
-	var primary, secondary []candidate
+	var joins, primary, secondary []candidate
 	var fitting, others []suggestion
 	if qualifier != nil {
 		// After a dot: columns of what it names, or the tables of a schema.
@@ -456,6 +571,19 @@ func completions(before, after string, tables []*dbTable, d dialect) completionS
 			primary = matchingTables()
 		case sp.columns:
 			primary = columnsOf(resolved...)
+		}
+		upper := strings.ToUpper(word)
+		switch {
+		case !sp.fullJoin:
+		case sp.joinSlot:
+			joins = sp.joinCandidates(tables, d, lower, quoted, lastKeywordLower)
+		case !quoted && out.tail == "" && (upper == "JOIN" || upper == "STRAIGHT_JOIN") &&
+			d.words().has[upper] && slices.Contains(sp.words, upper):
+			// The keyword is written but the cursor is still on it: it stays as typed.
+			joins = sp.joinCandidates(tables, d, "", false, word == lower)
+			for i := range joins {
+				joins[i].text = word + " " + joins[i].text
+			}
 		}
 		if !sp.tables && word != "" {
 			secondary = matchingTables()
@@ -476,9 +604,10 @@ func completions(before, after string, tables []*dbTable, d dialect) completionS
 		}
 	}
 
-	// Rank: names that start with the word, words that fit, other words, tables that
-	// start with it, then names that only contain it. A table is rarely meant outside
-	// a table's place, so there it must start with the word.
+	// Rank: joins and names that start with the word, words that fit, other words, tables
+	// that start with it, then joins and names that only contain it. A table is rarely
+	// meant outside a table's place, so there it must start with the word.
+	slices.SortStableFunc(joins, byRank)
 	slices.SortStableFunc(primary, byRank)
 	slices.SortStableFunc(secondary, byRank)
 	var items []suggestion
@@ -489,10 +618,12 @@ func completions(before, after string, tables []*dbTable, d dialect) completionS
 			}
 		}
 	}
+	take(joins, true)
 	take(primary, true)
 	items = append(items, fitting...)
 	items = append(items, others...)
 	take(secondary, true)
+	take(joins, false)
 	take(primary, false)
 
 	// Drop what is already typed, and repeats. Comparing the text to insert keeps a
@@ -637,6 +768,62 @@ func (m *model) applyColumns(msg columnsMsg) {
 	}
 }
 
+// foreignKeysMsg carries foreign keys read for completion.
+type foreignKeysMsg struct {
+	keys map[*dbTable][]foreignKey
+}
+
+// fetchForCompletion reads what completion lacks about the tables the statement names.
+func (m *model) fetchForCompletion() tea.Cmd {
+	return tea.Batch(m.fetchColumns(), m.fetchForeignKeys())
+}
+
+// fetchForeignKeys reads the foreign keys of tables the statement names, once per
+// table. Like fetchColumns, it stays silent on failure: joins are then offered
+// without a condition, as plain tables.
+func (m *model) fetchForeignKeys() tea.Cmd {
+	need := m.queryState().needKeys
+	if len(need) == 0 || m.db == nil {
+		return nil
+	}
+	type target struct {
+		table               *dbTable
+		query, schema, base string
+	}
+	targets := make([]target, len(need))
+	for i, t := range need {
+		t.keysAsked = true
+		targets[i] = target{t, t.d.foreignKeysSQL(), t.schema, t.base}
+	}
+	db, parent := m.db, m.asideCtx
+	return m.spawn(func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+		defer cancel()
+		found := map[*dbTable][]foreignKey{}
+		for _, t := range targets {
+			rows, err := db.QueryAside(ctx, t.query, t.schema, t.base, t.schema, t.base)
+			if err != nil {
+				continue
+			}
+			if _, data, _, err := readRows(rows, 0, nil); err == nil {
+				found[t.table] = foreignKeysFrom(data)
+			}
+		}
+		return foreignKeysMsg{found}
+	})
+}
+
+// applyForeignKeys stores keys that were read. The list changes under the cursor, so
+// the selection returns to its top.
+func (m *model) applyForeignKeys(msg foreignKeysMsg) {
+	for t, keys := range msg.keys {
+		t.foreignKeys = keys
+	}
+	if len(msg.keys) > 0 {
+		m.suggIdx = 0
+	}
+}
+
 // viewQueryHeader is the SQL label, with the selected completion's place in the list.
 func (m *model) viewQueryHeader() string {
 	label := muted.Render("SQL")
@@ -649,8 +836,8 @@ func (m *model) viewQueryHeader() string {
 
 const (
 	popupRows      = 6
-	popupNameWidth = 44
-	popupKindWidth = 8 // "function"
+	popupNameWidth = 72 // room for a join's condition
+	popupKindWidth = 8  // "function"
 )
 
 // withCompletions draws the completion list over the rows above the SQL box, lined

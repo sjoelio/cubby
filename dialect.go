@@ -567,6 +567,33 @@ func (d dialect) indexesSQL() string {
 			GROUP BY INDEX_NAME ORDER BY INDEX_NAME`
 }
 
+// foreignKeysSQL returns the foreign keys from or to a table, given its schema and name
+// twice. Each row is one column of a key: constraint, schema, table, column, referenced
+// schema, referenced table and referenced column, with a key's columns in order.
+func (d dialect) foreignKeysSQL() string {
+	if d == dPostgres {
+		// A partition's copy of its parent's key has a conparentid, and would repeat it.
+		return `SELECT c.conname, sn.nspname, s.relname, sa.attname, rn.nspname, r.relname, ra.attname
+			FROM pg_constraint c
+			JOIN pg_class s ON s.oid = c.conrelid
+			JOIN pg_namespace sn ON sn.oid = s.relnamespace
+			JOIN pg_class r ON r.oid = c.confrelid
+			JOIN pg_namespace rn ON rn.oid = r.relnamespace
+			CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS k(col, refcol, ord)
+			JOIN pg_attribute sa ON sa.attrelid = c.conrelid AND sa.attnum = k.col
+			JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = k.refcol
+			WHERE c.contype = 'f' AND c.conparentid = 0
+				AND ((sn.nspname = $1 AND s.relname = $2) OR (rn.nspname = $3 AND r.relname = $4))
+			ORDER BY 2, 3, 1, k.ord`
+	}
+	return `SELECT CONSTRAINT_NAME, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME,
+			REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+		FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+		WHERE REFERENCED_TABLE_NAME IS NOT NULL
+			AND ((TABLE_SCHEMA = ? AND TABLE_NAME = ?) OR (REFERENCED_TABLE_SCHEMA = ? AND REFERENCED_TABLE_NAME = ?))
+		ORDER BY 2, 3, 1, ORDINAL_POSITION`
+}
+
 // constraintsSQL returns name, type and definition.
 func (d dialect) constraintsSQL() string {
 	if d == dPostgres {
