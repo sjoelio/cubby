@@ -46,7 +46,7 @@ func sized(t *testing.T, w, h int) *model {
 }
 
 func fixtureTable(name string, columns []string, rows int, cells func(i int) []string) *dbTable {
-	t := &dbTable{d: dPostgres, schema: "public", base: name, name: name, columns: columns, loaded: true}
+	t := &dbTable{d: dPostgres, schema: "public", base: name, name: name, columns: columns, loaded: true, keysAsked: true}
 	for i := 0; i < rows; i++ {
 		c := cells(i)
 		t.rows = append(t.rows, row{cells: c, orig: append([]string(nil), c...)})

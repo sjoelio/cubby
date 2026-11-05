@@ -126,6 +126,9 @@ type dbTable struct {
 
 	listedColumns []string // read for completion, before the table is opened
 	columnsAsked  bool     // listedColumns was requested, whether or not that worked
+
+	foreignKeys []foreignKey // from or to this table, read for completion
+	keysAsked   bool         // foreignKeys was requested, whether or not that worked
 }
 
 // ident is the table's quoted name for use in SQL.
@@ -749,6 +752,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case opDoneMsg:
 		m.busy, m.busyCancel = "", nil
 		return m, msg.apply(m)
+	case foreignKeysMsg:
+		m.applyForeignKeys(msg)
+		return m, nil
 	case columnsMsg:
 		m.applyColumns(msg)
 		return m, nil
@@ -1433,11 +1439,11 @@ func (m *model) updateQuery(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.submitQuery()
 	case "ctrl+l":
 		m.toggleClearQuery()
-		return m, m.fetchColumns()
+		return m, m.fetchForCompletion()
 	case "tab":
 		if len(items) > 0 {
 			cmd := m.acceptCompletion(set, items[m.suggIdx%len(items)])
-			return m, tea.Batch(cmd, m.fetchColumns())
+			return m, tea.Batch(cmd, m.fetchForCompletion())
 		}
 		return m, nil
 	case "ctrl+n":
@@ -1458,7 +1464,7 @@ func (m *model) updateQuery(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	m.query, cmd = m.query.Update(msg)
-	return m, tea.Batch(cmd, m.fetchColumns())
+	return m, tea.Batch(cmd, m.fetchForCompletion())
 }
 
 // toggleClearQuery empties the SQL box, however long its text. Pressed again on

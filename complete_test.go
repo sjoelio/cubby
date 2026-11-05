@@ -41,7 +41,7 @@ func offered(m *model) []string {
 
 // withColumns returns a table whose columns were read, as fetchColumns does.
 func withColumns(t *dbTable, columns ...string) *dbTable {
-	t.listedColumns, t.columnsAsked = columns, true
+	t.listedColumns, t.columnsAsked, t.keysAsked = columns, true, true
 	return t
 }
 
@@ -681,7 +681,7 @@ func TestColumnsAreAskedForOnce(t *testing.T) {
 	if len(set.need) != 1 || set.need[0] != users {
 		t.Fatalf("need = %v", set.need)
 	}
-	users.columnsAsked = true
+	users.columnsAsked, users.keysAsked = true, true
 	if set = completions("SELECT * FROM users WHERE ", "", []*dbTable{users}, dPostgres); len(set.need) != 0 {
 		t.Fatalf("asked twice: %v", set.need)
 	}
@@ -694,6 +694,202 @@ func TestColumnsAreAskedForOnce(t *testing.T) {
 	m.Update(columnsMsg{map[*dbTable][]string{users: {"id", "email"}}})
 	if items := offered(m); !reflect.DeepEqual(items, []string{"id", "email"}) {
 		t.Fatalf("after columns arrive: %v", items)
+	}
+}
+
+// joinTables is a schema with foreign keys: users point to organisations, orders to
+// users, employees to themselves, and shipments to orders by two columns.
+func joinTables() []*dbTable {
+	table := func(d dialect, name string) *dbTable {
+		return &dbTable{d: d, schema: "public", base: name, name: name, columnsAsked: true, keysAsked: true}
+	}
+	key := func(from, column, to, refColumn string) foreignKey {
+		return foreignKey{schema: "public", table: from, columns: []string{column}, refSchema: "public", refTable: to, refColumns: []string{refColumn}}
+	}
+	orgs, users, orders := table(dPostgres, "organisations"), table(dPostgres, "users"), table(dPostgres, "orders")
+	employees, shipments := table(dPostgres, "employees"), table(dPostgres, "shipments")
+	userOrg := key("users", "organisation_id", "organisations", "id")
+	orderUser := key("orders", "user_id", "users", "id")
+	manager := key("employees", "manager_id", "employees", "id")
+	shipped := foreignKey{
+		schema: "public", table: "shipments", columns: []string{"order_id", "order_year"},
+		refSchema: "public", refTable: "orders", refColumns: []string{"id", "year"},
+	}
+	orgs.foreignKeys = []foreignKey{userOrg}
+	users.foreignKeys = []foreignKey{userOrg, orderUser}
+	orders.foreignKeys = []foreignKey{orderUser, shipped}
+	employees.foreignKeys = []foreignKey{manager}
+	shipments.foreignKeys = []foreignKey{shipped}
+	return []*dbTable{employees, orders, orgs, shipments, users}
+}
+
+func TestJoinsFollowForeignKeys(t *testing.T) {
+	const org = "organisations ON organisations.id = "
+	cases := []struct{ before, after, first string }{
+		{"select * from users JOIN ", "", org + "users.organisation_id"},
+		{"select * from users u JOIN ", "", org + "u.organisation_id"},
+		{"select * from users AS u JOIN ", "", org + "u.organisation_id"},
+		{"select * from users u LEFT JOIN ", "", org + "u.organisation_id"},
+		{"select * from users U JOIN ", "", org + "U.organisation_id"}, // Quoting would change its meaning.
+		{`select * from users "U" JOIN `, "", org + `"U".organisation_id`},
+		{"select * from USERS JOIN ", "", org + "users.organisation_id"},
+		// With the cursor still on the keyword, the keyword stays as it was typed.
+		{"select * from users JOIN", "", "JOIN " + org + "users.organisation_id"},
+		{"select * from users u JOIN", "", "JOIN " + org + "u.organisation_id"},
+		{"select * from users u join", "", "join organisations on organisations.id = u.organisation_id"},
+		{"select * from users u LEFT JOIN", "", "JOIN " + org + "u.organisation_id"},
+		// The keywords follow the last one, not the table name being typed.
+		{"select * from users u join ", "", "organisations on organisations.id = u.organisation_id"},
+		{"SELECT * FROM users u JOIN org", "", org + "u.organisation_id"},
+		{"SELECT * FROM users u JOIN ord", "", "orders ON orders.user_id = u.id"},
+		// The tables of the query are all a join can link to.
+		{"SELECT * FROM organisations o JOIN users u ON u.organisation_id = o.id JOIN ", "", "orders ON orders.user_id = u.id"},
+		{"SELECT * FROM orders JOIN ", " WHERE id = 1", "users ON users.id = orders.user_id"},
+		{"SELECT * FROM (SELECT 1 FROM users u JOIN ", ") x", org + "u.organisation_id"},
+		// Several columns, and a table joining itself under another name.
+		{"SELECT * FROM orders o JOIN sh", "", "shipments ON shipments.order_id = o.id AND shipments.order_year = o.year"},
+		{"SELECT * FROM employees JOIN ", "", "employees employees2 ON employees2.id = employees.manager_id"},
+		{"SELECT * FROM employees e JOIN ", "", "employees ON employees.id = e.manager_id"},
+	}
+	for _, c := range cases {
+		_, got := complete(c.before, c.after, joinTables(), dPostgres)
+		if len(got) == 0 || got[0] != c.first {
+			t.Errorf("%q first = %v, want %q", c.before, got, c.first)
+		}
+	}
+}
+
+func TestJoinsLeaveOutWhatDoesNotFit(t *testing.T) {
+	cases := []struct{ before, after string }{
+		{"SELECT * FROM users NATURAL JOIN ", ""}, // These two take no condition.
+		{"SELECT * FROM users CROSS JOIN ", ""},
+		{"SELECT * FROM users NATURAL LEFT OUTER JOIN", ""},
+		{"SELECT * FROM users JOIN ", " ON a = b"}, // The rest of the join is already there.
+		{"SELECT * FROM users JOIN ", " USING (id)"},
+		{"SELECT * FROM users JOIN ", " o"},
+		{"SELECT * FROM users JOIN public.", ""},
+		{"SELECT * FROM users JOI", ""},
+		{"SELECT * FROM users, ", ""},
+		{"SELECT * FROM ", ""},
+		{"SELECT JOIN", ""},
+		{"SELECT * FROM users u JOIN organisations o ON o.id = u.organisation_id JOIN org", ""}, // Already joined.
+		{"SELECT * FROM employees a JOIN employees b ON b.id = a.manager_id JOIN emp", ""},      // Joined once.
+	}
+	for _, c := range cases {
+		for _, it := range completions(c.before, c.after, joinTables(), dPostgres).items {
+			if it.kind == kindJoin {
+				t.Errorf("%q%q offers %q", c.before, c.after, it.text)
+			}
+		}
+	}
+}
+
+func TestJoinsOrderAndKeepPlainTables(t *testing.T) {
+	_, got := complete("SELECT * FROM users JOIN ", "", joinTables(), dPostgres)
+	want := []string{
+		"organisations ON organisations.id = users.organisation_id",
+		"orders ON orders.user_id = users.id",
+		"employees", "orders", "organisations", "shipments", "users",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestJoinsQuoteAndQualifyNames(t *testing.T) {
+	groups := &dbTable{d: dMySQL, schema: "shop", base: "group", name: "group", keysAsked: true}
+	team := &dbTable{d: dMySQL, schema: "shop", base: "team", name: "team", keysAsked: true}
+	key := foreignKey{schema: "shop", table: "team", columns: []string{"key"}, refSchema: "shop", refTable: "group", refColumns: []string{"id"}}
+	team.foreignKeys = []foreignKey{key}
+	_, got := complete("SELECT * FROM team t JOIN ", "", []*dbTable{groups, team}, dMySQL)
+	if want := "`group` ON `group`.id = t.`key`"; len(got) == 0 || got[0] != want {
+		t.Fatalf("mysql = %v", got)
+	}
+
+	// The same name in two schemas, and a key to a table outside the list.
+	here := &dbTable{d: dPostgres, schema: "public", base: "users", name: "users", keysAsked: true}
+	there := &dbTable{d: dPostgres, schema: "sales", base: "users", name: "sales.users", qualified: true, keysAsked: true}
+	here.foreignKeys = []foreignKey{
+		{schema: "public", table: "users", columns: []string{"sales_id"}, refSchema: "sales", refTable: "users", refColumns: []string{"id"}},
+		{schema: "public", table: "users", columns: []string{"ext_id"}, refSchema: "other", refTable: "ext", refColumns: []string{"id"}},
+	}
+	_, got = complete("SELECT * FROM users JOIN ", "", []*dbTable{here, there}, dPostgres)
+	want := []string{
+		"sales.users users2 ON users2.id = users.sales_id",
+		"other.ext ON ext.id = users.ext_id",
+		"users", "sales.users",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("schemas = %v", got)
+	}
+}
+
+func TestTabWritesTheWholeJoin(t *testing.T) {
+	cases := map[string]string{
+		"select * from users JOIN":     "select * from users JOIN organisations ON organisations.id = users.organisation_id",
+		"select * from users u JOIN":   "select * from users u JOIN organisations ON organisations.id = u.organisation_id",
+		"select * from users u JOIN ":  "select * from users u JOIN organisations ON organisations.id = u.organisation_id",
+		"select * from users u join o": "select * from users u join organisations on organisations.id = u.organisation_id",
+	}
+	for typed, want := range cases {
+		m := typing(t, "")
+		m.tables = joinTables()
+		press(m, typed)
+		press(m, "tab")
+		if got := m.query.Value(); got != want {
+			t.Errorf("%q gave %q", typed, got)
+		}
+		if items := offered(m); len(items) != 0 {
+			t.Errorf("%q still offers %v", typed, items)
+		}
+	}
+}
+
+// Keys are asked for once per table, and arrive after typing went on.
+func TestForeignKeysAreAskedForOnce(t *testing.T) {
+	users := &dbTable{d: dPostgres, schema: "public", base: "users", name: "users", columnsAsked: true}
+	orgs := &dbTable{d: dPostgres, schema: "public", base: "organisations", name: "organisations", columnsAsked: true}
+	tables := []*dbTable{orgs, users}
+	set := completions("SELECT * FROM users JOIN ", "", tables, dPostgres)
+	if len(set.needKeys) != 1 || set.needKeys[0] != users {
+		t.Fatalf("needKeys = %v", set.needKeys)
+	}
+	users.keysAsked = true
+	if set = completions("SELECT * FROM users JOIN ", "", tables, dPostgres); len(set.needKeys) != 0 {
+		t.Fatalf("asked twice: %v", set.needKeys)
+	}
+	if set = completions("DROP TABLE users ", "", tables, dPostgres); len(set.needKeys) != 0 {
+		t.Fatalf("a dropped table: %v", set.needKeys)
+	}
+	m := typing(t, "")
+	m.tables = tables
+	press(m, "SELECT * FROM users JOIN ")
+	if items := offered(m); !reflect.DeepEqual(items, []string{"organisations", "users"}) {
+		t.Fatalf("before keys arrive: %v", items)
+	}
+	rows := [][]string{
+		{"fk", "public", "users", "organisation_id", "public", "organisations", "id"},
+	}
+	m.Update(foreignKeysMsg{map[*dbTable][]foreignKey{users: foreignKeysFrom(rows)}})
+	if items := offered(m); len(items) == 0 || items[0] != "organisations ON organisations.id = users.organisation_id" {
+		t.Fatalf("after keys arrive: %v", items)
+	}
+}
+
+func TestForeignKeysFromGroupsColumns(t *testing.T) {
+	got := foreignKeysFrom([][]string{
+		{"a", "s", "t", "x", "s", "r", "id"},
+		{"a", "s", "t", "y", "s", "r", "year"},
+		{"b", "s", "t", "z", "s", "q", "id"},
+		{"a", "s", "u", "x", "s", "t", "id"}, // The same constraint name on another table.
+	})
+	want := []foreignKey{
+		{"s", "t", []string{"x", "y"}, "s", "r", []string{"id", "year"}},
+		{"s", "t", []string{"z"}, "s", "q", []string{"id"}},
+		{"s", "u", []string{"x"}, "s", "t", []string{"id"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v", got)
 	}
 }
 
