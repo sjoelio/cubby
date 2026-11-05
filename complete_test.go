@@ -609,6 +609,50 @@ func TestShiftTabPicksBackward(t *testing.T) {
 	}
 }
 
+// The arrow keys pick from the list, and wrap at both ends.
+func TestArrowsPickCompletions(t *testing.T) {
+	m := typing(t, "SELECT * FROM ")
+	items := m.queryCompletions().items
+	if len(items) < 2 {
+		t.Fatalf("items = %v", items)
+	}
+	press(m, "down")
+	if m.suggIdx != 1 {
+		t.Fatalf("after down, suggIdx = %d", m.suggIdx)
+	}
+	press(m, "up", "up")
+	if m.suggIdx != len(items)-1 {
+		t.Fatalf("after wrapping up, suggIdx = %d, want %d", m.suggIdx, len(items)-1)
+	}
+	press(m, "down")
+	if m.suggIdx != 0 {
+		t.Fatalf("after wrapping down, suggIdx = %d", m.suggIdx)
+	}
+	press(m, "down", "tab")
+	if got, want := m.query.Value(), "SELECT * FROM "+items[1].text; got != want {
+		t.Fatalf("query = %q, want %q", got, want)
+	}
+}
+
+// Without a list on screen, the arrow keys still move the cursor between lines.
+func TestArrowsMoveCursorWithoutCompletions(t *testing.T) {
+	m := typing(t, "SELECT 1;")
+	press(m, "enter", "SELECT 2;", "up")
+	if m.query.Line() != 0 {
+		t.Fatalf("after up, row = %d", m.query.Line())
+	}
+	press(m, "down")
+	if m.query.Line() != 1 {
+		t.Fatalf("after down, row = %d", m.query.Line())
+	}
+
+	m = typing(t, "SELECT 1;")
+	press(m, "enter", "SELECT * FROM ", "esc", "up")
+	if m.query.Line() != 0 {
+		t.Fatalf("after hiding the list and pressing up, row = %d", m.query.Line())
+	}
+}
+
 // 11: the list shows kinds and the place in the list, and lines up with the word.
 func TestCompletionListIsDrawnAboveTheBox(t *testing.T) {
 	m := typing(t, "SELECT * FROM ")
