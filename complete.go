@@ -169,6 +169,8 @@ type spot struct {
 	fullJoin   bool       // a whole join, with its condition, fits here
 	joinFrom   []tableRef // the tables before the cursor, which a join can link to
 	scopeRefs  []tableRef // every table of the cursor's own query
+	joined     *tableRef  // the table of a join that still lacks its condition, last in joinFrom
+	joinedAs   bool       // AS follows that table, so only its alias goes here
 }
 
 // spotAt works out what fits at the cursor from the tokens around it.
@@ -196,6 +198,9 @@ func (s *scan) spotAt() spot {
 	}
 	joinFrom, end := s.walk(before, scope)
 	out.joinFrom, out.fullJoin = joinFrom, s.fullJoinFits(before)
+	if end == listAfterName || end == listNeedAlias {
+		out.joined, out.joinedAs = s.joinedTable(before, joinFrom), end == listNeedAlias
+	}
 	switch end {
 	case listNeedName:
 		switch prev {
@@ -363,20 +368,10 @@ func qualifierTable(parts []string, refs []tableRef, tables []*dbTable) *dbTable
 // that point to them. A table already in the query is left out, except that a table
 // can join itself once.
 func (sp spot) joinCandidates(tables []*dbTable, d dialect, lower string, quoted, lowerWords bool) []candidate {
-	word := func(w string) string {
-		if lowerWords {
-			return strings.ToLower(w)
-		}
-		return w
-	}
 	taken := map[string]bool{} // the names that a new table cannot go by
 	uses := map[*dbTable]int{}
 	for _, r := range sp.scopeRefs {
-		name := r.name
-		if r.alias != "" {
-			name = r.alias
-		}
-		taken[strings.ToLower(name)] = true
+		taken[r.goesBy()] = true
 		if t := findTable(tables, r.schema, r.name); t != nil {
 			uses[t]++
 		}
@@ -403,19 +398,77 @@ func (sp spot) joinCandidates(tables []*dbTable, d dialect, lower string, quoted
 			toName = d.identText(alias)
 			text += " " + toName
 		}
-		fromName := r.aliasSQL
-		if fromName == "" {
-			fromName = d.identText(from.base)
-		}
-		pairs := make([]string, len(toColumns))
-		for i := range toColumns {
-			pairs[i] = toName + "." + d.identText(toColumns[i]) + " = " + fromName + "." + d.identText(fromColumns[i])
-		}
-		text += " " + word("ON") + " " + strings.Join(pairs, " "+word("AND")+" ")
+		text += " " + onCondition(d, lowerWords, toName, r, from, toColumns, fromColumns)
 		cs = append(cs, candidate{suggestion{text, kindJoin}, rank})
 	}
+	eachLink(sp.joinFrom, tables, add)
+	return cs
+}
+
+// conditionCandidates offers the condition of a join whose table is written but not
+// yet linked. The word being typed can be the table's alias, which comes first, or
+// the start of ON. The alias stays as typed: quoting it could change its meaning.
+func (sp spot) conditionCandidates(tables []*dbTable, d dialect, word string, quoted, lowerWords bool) []candidate {
+	joined := *sp.joined
+	to := findTable(tables, joined.schema, joined.name)
+	if to == nil {
+		return nil
+	}
+	taken := map[string]bool{} // the names of the query's other tables
+	seen := false
+	for _, r := range sp.scopeRefs {
+		if !seen && r == joined {
+			seen = true
+			continue
+		}
+		taken[r.goesBy()] = true
+	}
+	lower := strings.ToLower(word)
+	typesAlias := word != "" && joined.alias == "" && !taken[lower] && (quoted || !d.isKeyword(strings.ToUpper(word)))
+	alias := word
+	if quoted {
+		alias = d.quote(word)
+	}
+	name := joined.aliasSQL
+	if name == "" {
+		name = d.identText(to.base)
+	}
+	typesOn := !quoted && !sp.joinedAs && strings.HasPrefix("on", lower) && !taken[joined.goesBy()]
+	onLower := lowerWords
+	if word != "" {
+		onLower = word == lower
+	}
+	var aliased, plain []candidate
+	eachLink(sp.joinFrom[:len(sp.joinFrom)-1], tables, func(r tableRef, from *dbTable, schema, base string, toColumns, fromColumns []string) {
+		if findTable(tables, schema, base) != to {
+			return
+		}
+		if typesAlias {
+			text := alias + " " + onCondition(d, lowerWords, alias, r, from, toColumns, fromColumns)
+			aliased = append(aliased, candidate{suggestion{text, kindJoin}, matchPrefix})
+		}
+		if typesOn {
+			text := onCondition(d, onLower, name, r, from, toColumns, fromColumns)
+			plain = append(plain, candidate{suggestion{text, kindJoin}, matchPrefix})
+		}
+	})
+	return append(aliased, plain...)
+}
+
+// goesBy is the lower-case name that the rest of the query knows a table by.
+func (r tableRef) goesBy() string {
+	if r.alias != "" {
+		return strings.ToLower(r.alias)
+	}
+	return strings.ToLower(r.name)
+}
+
+// eachLink calls visit for each foreign key of the tables in refs, with the other
+// table's name and the columns on either side: first the keys those tables hold, then
+// the keys that point to them.
+func eachLink(refs []tableRef, tables []*dbTable, visit func(r tableRef, from *dbTable, schema, base string, toColumns, fromColumns []string)) {
 	for _, pointing := range []bool{true, false} {
-		for _, r := range sp.joinFrom {
+		for _, r := range refs {
 			from := findTable(tables, r.schema, r.name)
 			if from == nil {
 				continue
@@ -423,14 +476,30 @@ func (sp spot) joinCandidates(tables []*dbTable, d dialect, lower string, quoted
 			for _, k := range from.foreignKeys {
 				switch {
 				case pointing && strings.EqualFold(k.schema, from.schema) && strings.EqualFold(k.table, from.base):
-					add(r, from, k.refSchema, k.refTable, k.refColumns, k.columns)
+					visit(r, from, k.refSchema, k.refTable, k.refColumns, k.columns)
 				case !pointing && strings.EqualFold(k.refSchema, from.schema) && strings.EqualFold(k.refTable, from.base):
-					add(r, from, k.schema, k.table, k.columns, k.refColumns)
+					visit(r, from, k.schema, k.table, k.columns, k.refColumns)
 				}
 			}
 		}
 	}
-	return cs
+}
+
+// onCondition writes ON and the condition that links a table going by toName to r.
+func onCondition(d dialect, lowerWords bool, toName string, r tableRef, from *dbTable, toColumns, fromColumns []string) string {
+	on, and := "ON", "AND"
+	if lowerWords {
+		on, and = "on", "and"
+	}
+	fromName := r.aliasSQL
+	if fromName == "" {
+		fromName = d.identText(from.base)
+	}
+	pairs := make([]string, len(toColumns))
+	for i := range toColumns {
+		pairs[i] = toName + "." + d.identText(toColumns[i]) + " = " + fromName + "." + d.identText(fromColumns[i])
+	}
+	return on + " " + strings.Join(pairs, " "+and+" ")
 }
 
 // completions returns what could replace the word being typed. before and after
@@ -584,6 +653,8 @@ func completions(before, after string, tables []*dbTable, d dialect) completionS
 			for i := range joins {
 				joins[i].text = word + " " + joins[i].text
 			}
+		case sp.joined != nil && (out.tail == "" || (quoted && out.tail == string(d.identQuote()))):
+			joins = sp.conditionCandidates(tables, d, word, quoted, lastKeywordLower)
 		}
 		if !sp.tables && word != "" {
 			secondary = matchingTables()

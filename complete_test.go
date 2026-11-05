@@ -868,12 +868,101 @@ func TestJoinsQuoteAndQualifyNames(t *testing.T) {
 	}
 }
 
+func TestJoinConditionFollowsTheTable(t *testing.T) {
+	cases := []struct{ before, after, first string }{
+		// The word after the table is its alias, as it was typed.
+		{"select * from users JOIN organisations org", "", "org ON org.id = users.organisation_id"},
+		{"select * from users u JOIN organisations org", "", "org ON org.id = u.organisation_id"},
+		{"select * from users u join organisations org", "", "org on org.id = u.organisation_id"},
+		{"select * from users u LEFT JOIN organisations ORG", "", "ORG ON ORG.id = u.organisation_id"},
+		{"select * from users u JOIN organisations AS org", "", "org ON org.id = u.organisation_id"},
+		{"select * from users u JOIN public.organisations org", "", "org ON org.id = u.organisation_id"},
+		{"select * from users u JOIN organisations o", "", "o ON o.id = u.organisation_id"}, // Not yet ON.
+		{`select * from users u JOIN organisations "Org`, "", `"Org" ON "Org".id = u.organisation_id`},
+		{`select * from users u JOIN organisations "Org`, `"`, `"Org" ON "Org".id = u.organisation_id`},
+		// Either side can hold the key, and a key can have several columns.
+		{"SELECT * FROM organisations o JOIN users u", "", "u ON u.organisation_id = o.id"},
+		{"SELECT * FROM orders o JOIN shipments s", "", "s ON s.order_id = o.id AND s.order_year = o.year"},
+		{"SELECT * FROM employees e JOIN employees m", "", "m ON m.id = e.manager_id"},
+		{"SELECT * FROM employees JOIN employees m", "", "m ON m.id = employees.manager_id"},
+		{"SELECT * FROM users u JOIN organisations o ON o.id = u.organisation_id JOIN orders ord", "", "ord ON ord.user_id = u.id"},
+		// Text can follow, as long as it is not the rest of the join.
+		{"SELECT * FROM users u JOIN organisations org", " WHERE u.id = 1", "org ON org.id = u.organisation_id"},
+		{"SELECT * FROM (SELECT 1 FROM users u JOIN organisations org", ") x", "org ON org.id = u.organisation_id"},
+		// After a space, the condition uses the name the table goes by.
+		{"select * from users u JOIN organisations ", "", "ON organisations.id = u.organisation_id"},
+		{"select * from users u join organisations ", "", "on organisations.id = u.organisation_id"},
+		{"select * from users u JOIN organisations org ", "", "ON org.id = u.organisation_id"},
+		{"select * from users u JOIN organisations AS org ", "", "ON org.id = u.organisation_id"},
+		{`select * from users u JOIN organisations "Org" `, "", `ON "Org".id = u.organisation_id`},
+		{"SELECT * FROM employees e JOIN employees ", "", "ON employees.id = e.manager_id"},
+		// So it does when ON is being typed, in the case being typed.
+		{"select * from users u JOIN organisations on", "", "on organisations.id = u.organisation_id"},
+		{"select * from users u JOIN organisations ON", "", "ON organisations.id = u.organisation_id"},
+		{"select * from users u JOIN organisations org o", "", "on org.id = u.organisation_id"},
+	}
+	for _, c := range cases {
+		_, got := complete(c.before, c.after, joinTables(), dPostgres)
+		if len(got) == 0 || got[0] != c.first {
+			t.Errorf("%q|%q first = %v, want %q", c.before, c.after, got, c.first)
+		}
+	}
+
+	// A word that could be either offers the alias first, then ON.
+	_, got := complete("SELECT * FROM users u JOIN organisations O", "", joinTables(), dPostgres)
+	want := []string{"O ON O.id = u.organisation_id", "ON organisations.id = u.organisation_id"}
+	if len(got) < 2 || !reflect.DeepEqual(got[:2], want) {
+		t.Errorf("alias or ON = %v", got)
+	}
+
+	groups := &dbTable{d: dMySQL, schema: "shop", base: "group", name: "group", keysAsked: true}
+	team := &dbTable{d: dMySQL, schema: "shop", base: "team", name: "team", keysAsked: true}
+	team.foreignKeys = []foreignKey{{schema: "shop", table: "team", columns: []string{"key"}, refSchema: "shop", refTable: "group", refColumns: []string{"id"}}}
+	_, got = complete("SELECT * FROM team t JOIN `group` g", "", []*dbTable{groups, team}, dMySQL)
+	if want := "g ON g.id = t.`key`"; len(got) == 0 || got[0] != want {
+		t.Errorf("mysql = %v", got)
+	}
+}
+
+func TestJoinConditionLeavesOutWhatDoesNotFit(t *testing.T) {
+	cases := []struct{ before, after string }{
+		{"SELECT * FROM users NATURAL JOIN organisations org", ""}, // These two take no condition.
+		{"SELECT * FROM users CROSS JOIN organisations ", ""},
+		{"SELECT * FROM users NATURAL LEFT OUTER JOIN organisations org ", ""},
+		{"SELECT * FROM users JOIN organisations org", " ON a = b"}, // The rest of the join is already there.
+		{"SELECT * FROM users JOIN organisations ", " org"},
+		{"SELECT * FROM users JOIN organisations ", " ON a = b"},
+		{"SELECT * FROM users JOIN organisations AS ", ""}, // Only an alias goes here.
+		{"SELECT * FROM users JOIN organisations where", ""},
+		{"SELECT * FROM users JOIN organisations org", "x"}, // The cursor is inside the word.
+		{"SELECT * FROM users JOIN organisations org w", ""},
+		{"SELECT * FROM users u JOIN organisations u", ""}, // The name is already in use.
+		{"SELECT * FROM users JOIN organisations users", ""},
+		{"SELECT * FROM employees JOIN employees ", ""},
+		{"SELECT * FROM users JOIN shipments s", ""},   // No key links them.
+		{"SELECT * FROM users JOIN (SELECT 1) x ", ""}, // Not a table.
+		{"SELECT * FROM users JOIN nowhere n", ""},
+		{"SELECT * FROM users org", ""}, // Not a join.
+		{"SELECT * FROM users, organisations org", ""},
+	}
+	for _, c := range cases {
+		for _, it := range completions(c.before, c.after, joinTables(), dPostgres).items {
+			if it.kind == kindJoin {
+				t.Errorf("%q|%q offers %q", c.before, c.after, it.text)
+			}
+		}
+	}
+}
+
 func TestTabWritesTheWholeJoin(t *testing.T) {
 	cases := map[string]string{
-		"select * from users JOIN":     "select * from users JOIN organisations ON organisations.id = users.organisation_id",
-		"select * from users u JOIN":   "select * from users u JOIN organisations ON organisations.id = u.organisation_id",
-		"select * from users u JOIN ":  "select * from users u JOIN organisations ON organisations.id = u.organisation_id",
-		"select * from users u join o": "select * from users u join organisations on organisations.id = u.organisation_id",
+		"select * from users JOIN":                      "select * from users JOIN organisations ON organisations.id = users.organisation_id",
+		"select * from users u JOIN":                    "select * from users u JOIN organisations ON organisations.id = u.organisation_id",
+		"select * from users u JOIN ":                   "select * from users u JOIN organisations ON organisations.id = u.organisation_id",
+		"select * from users u join o":                  "select * from users u join organisations on organisations.id = u.organisation_id",
+		"select * from users u JOIN organisations org":  "select * from users u JOIN organisations org ON org.id = u.organisation_id",
+		"select * from users u join organisations ":     "select * from users u join organisations on organisations.id = u.organisation_id",
+		"select * from users u JOIN organisations org ": "select * from users u JOIN organisations org ON org.id = u.organisation_id",
 	}
 	for typed, want := range cases {
 		m := typing(t, "")

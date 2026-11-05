@@ -265,6 +265,7 @@ type scan struct {
 	first     string
 	colList   map[int]tableRef // scopes that list the columns of a table
 	lastIntro string           // the word that opened the list the text ran out in
+	lastNamed bool             // that list ran out after a table the statement reads
 }
 
 // newScan cuts the statement around the cursor out of toks and finds its scopes.
@@ -439,6 +440,7 @@ func (s *scan) walkList(toks []token, i int, intro string) (next int, refs []tab
 				if named && counted {
 					refs = append(refs, ref)
 				}
+				s.lastNamed = named && counted
 				return i, refs, listNeedAlias
 			}
 		}
@@ -460,6 +462,7 @@ func (s *scan) walkList(toks []token, i int, intro string) (next int, refs []tab
 			}
 		}
 		if i == len(toks) {
+			s.lastNamed = named && counted
 			return i, refs, listAfterName
 		}
 		if !toks[i].isPunct(",") || intro == "JOIN" || intro == "INTO" || intro == "ON" {
@@ -484,6 +487,23 @@ func (s *scan) fullJoinFits(before []token) bool {
 		i--
 	}
 	return i < 0 || (before[i].keyword() != "NATURAL" && before[i].keyword() != "CROSS")
+}
+
+// joinedTable returns the table of a join that still lacks its condition, when the
+// text ran out right after that table and the join takes a condition. refs are the
+// tables that walk found in before.
+func (s *scan) joinedTable(before []token, refs []tableRef) *tableRef {
+	if !s.lastNamed || (s.lastIntro != "JOIN" && s.lastIntro != "STRAIGHT_JOIN") {
+		return nil
+	}
+	i := len(before) - 1
+	for i >= 0 && before[i].keyword() != s.lastIntro {
+		i--
+	}
+	if !s.fullJoinFits(before[:i+1]) {
+		return nil
+	}
+	return &refs[len(refs)-1]
 }
 
 // clauseAt returns the last clause keyword in a scope before the cursor. Parentheses
