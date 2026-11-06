@@ -2507,9 +2507,11 @@ func (m *model) viewSave() string {
 func (m *model) viewConfirm() string {
 	width := max(m.w-10, 20)
 	limit := max(m.h-10, 1)
-	title := "Run this write statement?"
+	// Text the app cannot read reliably needs confirmation too, so the title does not
+	// claim the statement writes.
+	title := "Run this statement?"
 	if n := len(m.dialect().splitStatements(m.confirmSQL)); n > 1 {
-		title = fmt.Sprintf("Run these %d statements, in order? They include a write.", n)
+		title = fmt.Sprintf("Run these %d statements, in order?", n)
 	}
 	if m.change != nil {
 		title = m.change.title
