@@ -223,7 +223,7 @@ func TestServers(t *testing.T) {
 				}
 				// As after a reload, which reads only the table on screen: back reads it again.
 				*ref = dbTable{d: ref.d, schema: ref.schema, base: ref.base, name: ref.name, qualified: ref.qualified, pk: -1}
-				press(m, "b")
+				press(m, "O")
 				if m.failed || m.table() != ref || !ref.loaded || ref.rows[m.rowCursor].cells[0] != "1" || m.colCursor != 1 {
 					t.Fatalf("on %s: %s", m.table().name, m.flash)
 				}

@@ -95,7 +95,7 @@ func (m *model) loadThen(i int, then func(*model) tea.Cmd) tea.Cmd {
 	})
 }
 
-// jumpPos is a place in the Data tab that b returns to. The table is named rather than
+// jumpPos is a place in the Data tab that O returns to. The table is named rather than
 // held, because a reload replaces every table, and the row is found again by its
 // primary key when it has one, because a reload can move it.
 type jumpPos struct {
@@ -143,7 +143,7 @@ func (m *model) jumpBack() tea.Cmd {
 }
 
 // landOnRow shows the row of table i whose key columns hold values, and reads it when
-// the table holds more rows than were loaded. b then returns to from.
+// the table holds more rows than were loaded. O then returns to from.
 func (m *model) landOnRow(i int, k foreignKey, values []string, from jumpPos) tea.Cmd {
 	ref := m.tables[i]
 	cols := make([]int, len(k.refColumns))
@@ -233,7 +233,7 @@ func describeMatch(columns, values []string) string {
 	return strings.Join(parts, ", ")
 }
 
-// jumpTo shows a row as showRow does, and remembers from for b.
+// jumpTo shows a row as showRow does, and remembers from for O.
 func (m *model) jumpTo(i, rowIdx, col int, from jumpPos) {
 	m.jumps = append(m.jumps, from)
 	m.showRow(i, rowIdx, col)

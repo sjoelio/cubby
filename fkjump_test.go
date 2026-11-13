@@ -120,17 +120,17 @@ func TestBackReturnsToWhereTheKeyWasFollowed(t *testing.T) {
 		t.Fatalf("status %q", s)
 	}
 	press(m, "o")
-	if s := m.viewStatus(); !strings.Contains(s, "b back") {
+	if s := m.viewStatus(); !strings.Contains(s, "O back") {
 		t.Fatalf("status %q", s)
 	}
-	press(m, "b")
+	press(m, "O")
 	if m.table().name != "orders" || m.rowCursor != 11 || m.colCursor != 1 || m.tab != 0 {
 		t.Fatalf("%s row %d column %d tab %d: %s", m.table().name, m.rowCursor, m.colCursor, m.tab, m.flash)
 	}
 	if it := m.sideItems()[m.sideCursor]; it.table != 1 {
 		t.Fatalf("sidebar on %+v", it)
 	}
-	press(m, "b")
+	press(m, "O")
 	if !strings.Contains(m.flash, "Nothing to go back to") || m.table().name != "orders" {
 		t.Fatalf("flash %q on %s", m.flash, m.table().name)
 	}
@@ -141,11 +141,11 @@ func TestBackRetracesSeveralJumps(t *testing.T) {
 	press(m, "o") // to user 2
 	m.tableIdx, m.rowCursor, m.colCursor = 1, 4, 1
 	press(m, "o") // from order 5 to user 5
-	press(m, "b")
+	press(m, "O")
 	if m.table().name != "orders" || m.rowCursor != 4 {
 		t.Fatalf("%s row %d", m.table().name, m.rowCursor)
 	}
-	press(m, "b")
+	press(m, "O")
 	if m.table().name != "orders" || m.rowCursor != 11 || len(m.jumps) != 0 {
 		t.Fatalf("%s row %d, %d left", m.table().name, m.rowCursor, len(m.jumps))
 	}
@@ -156,7 +156,7 @@ func TestBackFindsTheRowByItsKeyAfterARowMoved(t *testing.T) {
 	press(m, "o")
 	orders := m.tables[1]
 	orders.rows = orders.rows[1:] // as if order 1 was deleted and the table reread
-	press(m, "b")
+	press(m, "O")
 	if got := orders.rows[m.rowCursor].cells[0]; got != "12" {
 		t.Fatalf("on order %s", got)
 	}
@@ -167,7 +167,7 @@ func TestBackToATableNoLongerListed(t *testing.T) {
 	press(m, "o")
 	m.tables = []*dbTable{m.tables[0], m.tables[2]}
 	m.tableIdx = 1
-	press(m, "b")
+	press(m, "O")
 	if !m.failed || !strings.Contains(m.flash, "orders is no longer listed") || len(m.jumps) != 0 {
 		t.Fatalf("flash %q, %d left", m.flash, len(m.jumps))
 	}
