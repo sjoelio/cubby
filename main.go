@@ -1365,7 +1365,7 @@ func (m *model) updateGrid(key string) (tea.Model, tea.Cmd) {
 		m.startCellView()
 	case "o":
 		return m, m.followKey()
-	case "b":
+	case "O":
 		return m, m.jumpBack()
 	}
 	m.clamp()
@@ -2477,7 +2477,7 @@ func (m *model) viewStatus() string {
 		hints = []string{key("e", "edit"), key("n", "new"), key("d", "duplicate"), key("x", "delete"), key("u", "undo"), key("^S", "save"),
 			key("space", "mark"), key("a", "all"), key("y", "copy"), key("v", "view"), key("[ ]", "tabs"), key("/", "sql"), key("tab", "sidebar"), key("q", "quit")}
 		if len(m.jumps) > 0 {
-			hints = append([]string{key("b", "back")}, hints...)
+			hints = append([]string{key("O", "back")}, hints...)
 		}
 		if k, ok := m.cursorKey(); ok {
 			hints = append([]string{key("o", "go to "+cleanCell(k.refTable))}, hints...)
