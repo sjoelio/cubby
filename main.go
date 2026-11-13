@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -289,6 +290,26 @@ type connection struct {
 	readOnly                               bool   // the server and the UI refuse writes
 	connected                              bool
 	db                                     *session // open once connected
+	opened                                 *session // on the database opened in the sidebar, if any
+}
+
+// session is what the connection's statements run on: the database opened in the
+// sidebar, if any, or else the one it connected to.
+func (c connection) session() *session {
+	if c.opened != nil {
+		return c.opened
+	}
+	return c.db
+}
+
+// close ends the connection's sessions.
+func (c connection) close() {
+	if c.opened != nil {
+		c.opened.Close()
+	}
+	if c.db != nil {
+		c.db.Close()
+	}
 }
 
 // sideItem is one sidebar row: a connection when schema and table are both -1.
@@ -333,6 +354,7 @@ type model struct {
 	joinsPath  string                 // the file that keeps joins; empty means they are not saved
 	activeConn int                    // -1 until a connection opens
 	browsing   bool                   // the session has no default schema, so schemas are listed
+	databases  bool                   // what browsing lists are the server's databases, not schemas
 	schemas    []string               // only while browsing
 	schema     string                 // the schema whose tables are listed while browsing, if any
 	tables     []*dbTable
@@ -483,14 +505,16 @@ func (m *model) connect(i int) tea.Cmd {
 	current, schema := "", ""
 	if i == m.activeConn {
 		current, schema = m.table().name, m.schema
+	} else if c.opened != nil {
+		schema = c.opened.database
 	} else if c.db != nil {
 		schema = c.db.selectedSchema()
 	}
 	return m.begin("Connecting to "+c.name, 30*time.Second, func(ctx context.Context) func(*model) tea.Cmd {
-		db, opened := c.db, false
+		base, opened := c.db, false
 		fail := func(err error) func(*model) tea.Cmd {
 			if opened {
-				db.Close()
+				base.Close()
 			}
 			return func(m *model) tea.Cmd {
 				m.conns[i].connected = false
@@ -498,22 +522,40 @@ func (m *model) connect(i int) tea.Cmd {
 				return nil
 			}
 		}
-		if db == nil {
+		if base == nil {
 			var err error
-			if db, err = openConnection(c); err != nil {
+			if base, err = openConnection(c); err != nil {
 				return fail(err)
 			}
 			opened = true
 		}
-		if err := db.PingContext(ctx); err != nil {
-			return fail(err)
+		// Statements run on the database opened in the sidebar, which lists the others
+		// too. If it cannot be reached, perhaps because it was dropped, it is closed, so
+		// that the connection stays usable.
+		db := base
+		var lost error
+		if c.opened != nil {
+			if lost = c.opened.PingContext(ctx); lost == nil {
+				db = c.opened
+			} else {
+				schema, current = "", ""
+			}
+		}
+		if db == base {
+			if err := base.PingContext(ctx); err != nil {
+				return fail(err)
+			}
 		}
 		cat, err := loadCatalog(ctx, db, d, schema, current)
 		if err != nil {
 			return fail(err)
 		}
 		return func(m *model) tea.Cmd {
-			m.conns[i].db, m.conns[i].connected = db, true
+			m.conns[i].db, m.conns[i].connected = base, true
+			if lost != nil {
+				c.opened.Close()
+				m.conns[i].opened, m.jumps = nil, nil
+			}
 			if i != m.activeConn {
 				m.activeConn = i
 				m.clearResults()
@@ -526,10 +568,13 @@ func (m *model) connect(i int) tea.Cmd {
 			m.selectConnRow(i)
 			m.flash, m.failed = fmt.Sprintf("Connected to %s: %d table(s)", c.name, len(cat.tables)), false
 			if cat.browsing && cat.schema == "" {
-				m.flash = fmt.Sprintf("Connected to %s: %d schema(s)", c.name, len(cat.schemas))
+				m.flash = fmt.Sprintf("Connected to %s: %d %s(s)", c.name, len(cat.schemas), m.listed())
 			}
 			if t := m.table(); t.loadErr != "" {
 				m.flash, m.failed = "Could not read "+t.name+": "+cleanCell(t.loadErr), true
+			}
+			if lost != nil {
+				m.flash, m.failed = fmt.Sprintf("Connected to %s, but closed %s: %s", c.name, cleanCell(c.opened.database), oneLine(lost)), true
 			}
 			return nil
 		}
@@ -551,7 +596,7 @@ func (m *model) leaveConnection() {
 }
 
 func (m *model) setCatalog(c catalog) {
-	m.browsing, m.schemas, m.schema = c.browsing, c.schemas, c.schema
+	m.browsing, m.databases, m.schemas, m.schema = c.browsing, c.databases, c.schemas, c.schema
 	m.tables, m.tableIdx = c.tables, c.idx
 }
 
@@ -606,6 +651,60 @@ func (m *model) openSchema(schema string) tea.Cmd {
 	})
 }
 
+// openDatabase opens a session on a database listed in the sidebar, for queries too,
+// and lists its tables under its row. It closes the database open before, with its
+// tables. If the new one fails, the old one stays open.
+func (m *model) openDatabase(name string) tea.Cmd {
+	i, c, d := m.activeConn, m.conns[m.activeConn], m.dialect()
+	return m.begin("Opening "+cleanCell(name), 30*time.Second, func(ctx context.Context) func(*model) tea.Cmd {
+		db, err := openDatabase(c, name)
+		var cat catalog
+		if err == nil {
+			if err = db.PingContext(ctx); err == nil {
+				cat, err = loadCatalog(ctx, db, d, name, "")
+			}
+			if err == nil && cat.schema == "" {
+				err = errors.New("the server no longer lists it")
+			}
+			if err != nil {
+				db.Close()
+			}
+		}
+		return func(m *model) tea.Cmd {
+			if err != nil {
+				m.flash, m.failed = "Could not open "+cleanCell(name)+": "+oneLine(err), true
+				return nil
+			}
+			if old := m.conns[i].opened; old != nil {
+				old.Close()
+			}
+			m.conns[i].opened, m.db = db, db
+			// Jumps name tables of the database left behind.
+			m.jumps = nil
+			m.setCatalog(cat)
+			m.setTab(0)
+			m.search.SetValue("")
+			m.selectSchemaRow(slices.Index(cat.schemas, name))
+			m.flash, m.failed = fmt.Sprintf("%s: %d table(s)", cleanCell(name), len(cat.tables)), false
+			if t := m.table(); t.loadErr != "" {
+				m.flash, m.failed = "Could not read "+t.name+": "+cleanCell(t.loadErr), true
+			}
+			return nil
+		}
+	})
+}
+
+// closeDatabase ends the session of the database opened in the sidebar, so that
+// statements run where the connection itself is again.
+func (m *model) closeDatabase() {
+	c := &m.conns[m.activeConn]
+	if c.opened != nil {
+		c.opened.Close()
+		c.opened = nil
+	}
+	m.db, m.jumps = c.db, nil
+}
+
 // reloadSchema rereads the table list and the selected table after a write.
 func (m *model) reloadSchema() tea.Cmd {
 	db, d, current, schema := m.db, m.dialect(), m.table().name, m.schema
@@ -652,9 +751,7 @@ func (m *model) closeAll() {
 	}
 	m.asideCancel()
 	for _, c := range m.conns {
-		if c.db != nil {
-			c.db.Close()
-		}
+		c.close()
 	}
 }
 
@@ -668,12 +765,27 @@ func (m *model) hasPending() bool {
 }
 
 var (
-	noTables = &dbTable{name: "(no tables)", columns: []string{"-"}, pk: -1, loaded: true}
-	noSchema = &dbTable{name: "(no schema open)", columns: []string{"-"}, pk: -1, loaded: true}
+	noTables   = &dbTable{name: "(no tables)", columns: []string{"-"}, pk: -1, loaded: true}
+	noSchema   = &dbTable{name: "(no schema open)", columns: []string{"-"}, pk: -1, loaded: true}
+	noDatabase = &dbTable{name: "(no database open)", columns: []string{"-"}, pk: -1, loaded: true}
 )
 
+// listed names what the sidebar lists under the connection while browsing.
+func (m *model) listed() string {
+	if m.databases {
+		return "database"
+	}
+	return "schema"
+}
+
+// nothingOpen reports that the sidebar lists schemas or databases and none is open.
+func (m *model) nothingOpen() bool { return m.browsing && m.schema == "" }
+
 func (m *model) table() *dbTable {
-	if m.browsing && m.schema == "" {
+	if m.nothingOpen() {
+		if m.databases {
+			return noDatabase
+		}
 		return noSchema
 	}
 	if m.tableIdx >= len(m.tables) {
@@ -715,10 +827,10 @@ func (m *model) tableItems(conn int) []sideItem {
 	return items
 }
 
-// sideName is a table's name in the sidebar. While browsing, the schema row above
-// it already says which schema it is in.
+// sideName is a table's name in the sidebar. While browsing schemas, the schema row
+// above it already says which schema it is in. A database row does not.
 func (m *model) sideName(t *dbTable) string {
-	if m.browsing {
+	if m.browsing && !m.databases {
 		return cleanCell(t.base)
 	}
 	return t.name
@@ -890,6 +1002,10 @@ func (m *model) updateMain(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) updateSidebar(key string) (tea.Model, tea.Cmd) {
+	if m.databases && m.onSchemaRow() && (key == "n" || key == "e" || key == "x") {
+		m.flash, m.failed = "These are databases: create, rename or drop one with SQL", true
+		return m, nil
+	}
 	if key == "n" {
 		if m.onSchemaRow() {
 			return m, m.newSchema()
@@ -918,17 +1034,25 @@ func (m *model) updateSidebar(key string) (tea.Model, tea.Cmd) {
 			return m, m.connect(it.conn)
 		}
 		if it.schema >= 0 {
-			if m.refuseSwitch("changing schema") {
+			action := "changing " + m.listed()
+			if m.refuseSwitch(action) {
 				return m, nil
 			}
 			name := m.schemas[it.schema]
+			// On Postgres, a rollback would undo the change of schema, and closing the
+			// session of a database would roll it back.
+			if (name != m.schema || m.databases) && m.db != nil && m.db.inTransaction() {
+				m.flash, m.failed = "A transaction is open: run COMMIT or ROLLBACK before "+action, true
+				return m, nil
+			}
 			if name != m.schema {
-				// On Postgres, a rollback would undo the change of schema.
-				if m.db != nil && m.db.inTransaction() {
-					m.flash, m.failed = "A transaction is open: run COMMIT or ROLLBACK before changing schema", true
-					return m, nil
+				if m.databases {
+					return m, m.openDatabase(name)
 				}
 				return m, m.openSchema(name)
+			}
+			if m.databases {
+				m.closeDatabase()
 			}
 			m.schema, m.tables, m.tableIdx = "", nil, 0
 			m.search.SetValue("")
@@ -975,9 +1099,7 @@ func (m *model) updateSidebar(key string) (tea.Model, tea.Cmd) {
 			m.flash, m.failed = "Only an inactive connection can be removed", true
 			return m, nil
 		}
-		if c.db != nil {
-			c.db.Close()
-		}
+		c.close()
 		m.conns = append(m.conns[:it.conn], m.conns[it.conn+1:]...)
 		if it.conn < m.activeConn {
 			m.activeConn--
@@ -996,7 +1118,7 @@ func (m *model) updateSidebar(key string) (tea.Model, tea.Cmd) {
 func (m *model) duplicateConnection(i int) {
 	c := m.conns[i]
 	base := c.name + " copy"
-	c.name, c.db, c.connected = base, nil, false
+	c.name, c.db, c.opened, c.connected = base, nil, nil, false
 	for n := 2; slices.ContainsFunc(m.conns, func(o connection) bool { return o.name == c.name }); n++ {
 		c.name = fmt.Sprintf("%s %d", base, n)
 	}
@@ -1199,8 +1321,8 @@ func (m *model) applySchemaChange(c schemaChange, stmt string) tea.Cmd {
 func (m *model) startSearch() tea.Cmd {
 	if len(m.tables) == 0 {
 		m.flash = "No tables to search"
-		if m.browsing && m.schema == "" {
-			m.flash = "Open a schema first: the search covers its tables"
+		if m.nothingOpen() {
+			m.flash = "Open a " + m.listed() + " first: the search covers its tables"
 		}
 		return nil
 	}
@@ -1385,8 +1507,8 @@ func (m *model) canEdit() bool {
 		m.flash = tabs[m.tab] + " is read-only"
 		return false
 	}
-	if m.table() == noSchema {
-		m.flash = "No schema open: press enter on one in the sidebar"
+	if m.nothingOpen() {
+		m.flash = "No " + m.listed() + " open: press enter on one in the sidebar"
 		return false
 	}
 	if !m.table().loaded {
@@ -1723,7 +1845,7 @@ func (m *model) editConnection(i int) tea.Cmd {
 	if i == m.activeConn && m.refuseSwitch("editing the connection") {
 		return nil
 	}
-	if c.db != nil && c.db.inTransaction() {
+	if db := c.session(); db != nil && db.inTransaction() {
 		m.flash, m.failed = "A transaction is open on "+c.name+": run COMMIT or ROLLBACK first", true
 		return nil
 	}
@@ -1745,12 +1867,12 @@ func (m *model) saveEdit() {
 	i := m.formEdit
 	old, c := m.conns[i], m.formConnection()
 	renamed := old
-	renamed.name, renamed.db, renamed.connected = c.name, nil, false
+	renamed.name, renamed.db, renamed.opened, renamed.connected = c.name, nil, nil, false
 	text := "Saved " + c.name
 	if renamed == c {
-		c.db, c.connected = old.db, old.connected
+		c.db, c.opened, c.connected = old.db, old.opened, old.connected
 	} else if old.db != nil {
-		old.db.Close()
+		old.close()
 		if i == m.activeConn {
 			m.leaveConnection()
 		}
@@ -2067,6 +2189,9 @@ func (m *model) viewTitle() string {
 		title += muted.Render("  ·  " + c.database)
 	}
 	if m.db != nil {
+		if s := m.db.database; s != "" {
+			title += muted.Render("  ·  ") + fg.Render(cleanCell(s))
+		}
 		if s := m.db.selectedSchema(); s != "" {
 			title += muted.Render("  ·  ") + fg.Render(cleanCell(s))
 		}
@@ -2300,8 +2425,8 @@ func (m *model) viewGrid() string {
 	}
 	footer := fmt.Sprintf("rows %d-%d of %d", min(start+1, len(g.rows)), min(start+visible, len(g.rows)), len(g.rows))
 	switch {
-	case m.tab != resultsTab && t == noSchema:
-		footer = "no schema open: press enter on one in the sidebar"
+	case m.tab != resultsTab && m.nothingOpen():
+		footer = "no " + m.listed() + " open: press enter on one in the sidebar"
 	case m.tab != resultsTab && !t.loaded:
 		footer = "not loaded: press enter on it in the sidebar"
 		if t.loadErr != "" {
@@ -2461,6 +2586,8 @@ func (m *model) viewStatus() string {
 	case m.focus == focusSidebar:
 		items := m.sideItems()
 		switch {
+		case m.onSchemaRow() && m.databases:
+			hints = []string{key("enter", "open")}
 		case m.onSchemaRow():
 			hints = []string{key("enter", "open"), key("n", "new schema")}
 			if m.dialect().canRenameSchema() {

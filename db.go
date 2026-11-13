@@ -217,19 +217,24 @@ func loadTables(ctx context.Context, db *session, d dialect, schema string) ([]*
 
 // catalog is what the sidebar lists under the active connection.
 type catalog struct {
-	browsing bool     // the session has no default schema, so schemas are listed
-	schemas  []string // only while browsing
-	schema   string   // the schema whose tables are listed while browsing, if any
-	tables   []*dbTable
-	idx      int
+	browsing  bool     // the session has no default schema, so schemas are listed
+	databases bool     // what browsing lists are the server's databases, not schemas
+	schemas   []string // only while browsing
+	schema    string   // the schema whose tables are listed while browsing, if any
+	tables    []*dbTable
+	idx       int
 }
 
 // loadCatalog lists what the session can see and reads the table named current, or
 // else the first. Without a default schema, or with one chosen in the sidebar, it
 // lists the schemas and the tables of the one named schema, if that is the chosen one
 // and exists. A statement that replaced the chosen schema ends the choice. Failing to
-// read the table is recorded on it, so the rest stay usable.
+// read the table is recorded on it, so the rest stay usable. A session that lists
+// databases lists those instead, as schemas: see loadDatabases.
 func loadCatalog(ctx context.Context, db *session, d dialect, schema, current string) (catalog, error) {
+	if db.databases {
+		return loadDatabases(ctx, db, d, schema, current)
+	}
 	var c catalog
 	def, err := queryAll(ctx, db, d.defaultSchemaSQL())
 	if err != nil {
@@ -259,6 +264,36 @@ func loadCatalog(ctx context.Context, db *session, d dialect, schema, current st
 	if c.tables, err = loadTables(ctx, db, d, c.schema); err != nil {
 		return c, err
 	}
+	return c, loadCurrent(ctx, db, &c, current)
+}
+
+// loadDatabases is loadCatalog for a session that lists databases. The schema it is
+// given is a database, whose tables are listed only when the session is on it: then
+// they are those of every schema, as on a connection that names the database.
+func loadDatabases(ctx context.Context, db *session, d dialect, database, current string) (catalog, error) {
+	c := catalog{browsing: true, databases: true}
+	names, err := queryAll(ctx, db, listDatabasesSQL)
+	if err != nil {
+		return c, err
+	}
+	for _, n := range names {
+		c.schemas = append(c.schemas, n[0])
+		if n[0] == database && database == db.database {
+			c.schema = database
+		}
+	}
+	if c.schema == "" {
+		return c, nil
+	}
+	if c.tables, err = loadTables(ctx, db, d, ""); err != nil {
+		return c, err
+	}
+	return c, loadCurrent(ctx, db, &c, current)
+}
+
+// loadCurrent reads the listed table named current, or else the first. A failure is
+// recorded on the table, so the rest stay usable.
+func loadCurrent(ctx context.Context, db *session, c *catalog, current string) error {
 	for i, t := range c.tables {
 		if t.name == current {
 			c.idx = i
@@ -272,7 +307,7 @@ func loadCatalog(ctx context.Context, db *session, d dialect, schema, current st
 			c.tables[c.idx] = fresh
 		}
 	}
-	return c, nil
+	return nil
 }
 
 // loadTable reads a listed table's metadata and rows into a new dbTable.

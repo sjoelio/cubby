@@ -1093,6 +1093,22 @@ func TestServers(t *testing.T) {
 				}
 			})
 
+			t.Run("a connection that names its database lists tables, not databases", func(t *testing.T) {
+				m := connected(t, c)
+				if m.browsing || m.databases || m.conns[0].opened != nil || m.db != m.conns[0].db {
+					t.Fatalf("browsing=%v databases=%v", m.browsing, m.databases)
+				}
+				if !slices.Contains(sidebarTables(m), "dbtui_users") {
+					t.Fatalf("tables = %v", sidebarTables(m))
+				}
+			})
+
+			if sc.kind == "Postgres" {
+				t.Run("without a database, databases are listed and open on their own session", func(t *testing.T) {
+					postgresDatabases(t, c)
+				})
+			}
+
 			t.Run("wrong password stays on the current connection", func(t *testing.T) {
 				bad := c
 				bad.password = "wrong-secret-value"
@@ -1142,6 +1158,183 @@ func TestServers(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// sideNames lists the tables in the sidebar as it shows them.
+func sideNames(m *model) []string {
+	var names []string
+	for _, it := range m.sideItems() {
+		if it.table >= 0 {
+			names = append(names, m.sideName(m.tables[it.table]))
+		}
+	}
+	return names
+}
+
+// openDatabaseRow presses enter on a database row and checks that the session is on it.
+func openDatabaseRow(t *testing.T, m *model, name string) {
+	t.Helper()
+	i := slices.Index(m.schemas, name)
+	if i < 0 {
+		t.Fatalf("no database %s in %v", name, m.schemas)
+	}
+	m.focus = focusSidebar
+	m.selectSchemaRow(i)
+	press(m, "enter")
+	if m.failed || m.schema != name || m.db.database != name || m.conns[m.activeConn].opened != m.db {
+		t.Fatalf("open database %s: got %q, %s", name, m.schema, m.flash)
+	}
+	if got := scalar(t, m, "SELECT current_database()"); got != name {
+		t.Fatalf("session is on %s, not %s", got, name)
+	}
+}
+
+// postgresDatabases checks a Postgres connection without a database, on a server with
+// two more databases. The connection lands in the database named after the user.
+func postgresDatabases(t *testing.T, c connection) {
+	const a, b, gone = "dbtui_db_a", "dbtui_db_b", "dbtui_db_gone"
+	admin := connected(t, c)
+	drop := func() {
+		for _, name := range []string{a, b, gone} {
+			mustRun(t, admin, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
+		}
+	}
+	drop()
+	t.Cleanup(drop)
+	for _, name := range []string{a, b, gone} {
+		mustRun(t, admin, "CREATE DATABASE "+name)
+	}
+	for name, stmts := range map[string][]string{
+		a: {"CREATE TABLE dbtui_in_a (id INT PRIMARY KEY)", "INSERT INTO dbtui_in_a VALUES (1)",
+			"CREATE SCHEMA dbtui_side", "CREATE TABLE dbtui_side.dbtui_aside (id INT PRIMARY KEY)"},
+		b: {"CREATE TABLE dbtui_in_b (id INT PRIMARY KEY)"},
+	} {
+		in := c
+		in.database = name
+		setup := connected(t, in)
+		mustRun(t, setup, stmts...)
+		setup.closeAll()
+	}
+
+	conn := c
+	conn.database, conn.name = "", "server"
+	m := connected(t, conn)
+	base := m.conns[0].db
+	if !m.browsing || !m.databases || m.schema != "" || len(m.tables) != 0 || m.db != base {
+		t.Fatalf("browsing=%v databases=%v schema=%q tables=%d", m.browsing, m.databases, m.schema, len(m.tables))
+	}
+	for _, want := range []string{a, b, gone} {
+		if !slices.Contains(m.schemas, want) {
+			t.Fatalf("databases = %v", m.schemas)
+		}
+	}
+	if slices.Contains(m.schemas, "template0") || slices.Contains(m.schemas, "template1") {
+		t.Fatalf("templates listed: %v", m.schemas)
+	}
+	if !strings.Contains(m.flash, "database(s)") {
+		t.Fatalf("flash = %q", m.flash)
+	}
+	if view := m.View(); !strings.Contains(view, a) || !strings.Contains(view, "no database open") {
+		t.Fatalf("view:\n%s", view)
+	}
+
+	// Opening a database lists the tables of all its schemas.
+	openDatabaseRow(t, m, a)
+	first := m.db
+	if got := sideNames(m); fmt.Sprint(got) != "[dbtui_in_a dbtui_side.dbtui_aside]" {
+		t.Fatalf("%s lists %v", a, got)
+	}
+	if tb := openNamed(t, m, "dbtui_in_a"); len(tb.rows) != 1 || tb.pk != 0 {
+		t.Fatalf("rows=%d pk=%d", len(tb.rows), tb.pk)
+	}
+	if title := m.viewTitle(); !strings.Contains(title, a) {
+		t.Fatalf("title = %s", title)
+	}
+
+	// A database that fails to open leaves the open one as it was.
+	mustRun(t, admin, "DROP DATABASE "+gone)
+	m.focus = focusSidebar
+	m.selectSchemaRow(slices.Index(m.schemas, gone))
+	press(m, "enter")
+	if !m.failed || !strings.Contains(m.flash, "Could not open "+gone) || m.db != first || m.schema != a {
+		t.Fatalf("flash=%q schema=%q", m.flash, m.schema)
+	}
+	if got := sideNames(m); !slices.Contains(got, "dbtui_in_a") {
+		t.Fatalf("tables = %v", got)
+	}
+
+	// Opening another replaces the tables and closes the first database's session.
+	openDatabaseRow(t, m, b)
+	if got := sideNames(m); fmt.Sprint(got) != "[dbtui_in_b]" {
+		t.Fatalf("%s lists %v", b, got)
+	}
+	if err := first.db.Ping(); err == nil {
+		t.Fatalf("the session on %s stayed open", a)
+	}
+	waitForNoSessions(t, admin, a)
+
+	// The editor runs on the open database, and a write there reloads its tables.
+	runSQL(t, m, "SELECT current_database()")
+	if m.resultFailed || len(m.resultGrid.rows) != 1 || m.resultGrid.rows[0][0] != b {
+		t.Fatalf("query ran in %v: %s", m.resultGrid.rows, m.resultMsg)
+	}
+	mustRun(t, m, "CREATE TABLE dbtui_more (id INT)")
+	if got := sideNames(m); m.schema != b || !slices.Contains(got, "dbtui_more") {
+		t.Fatalf("schema=%q tables=%v", m.schema, got)
+	}
+
+	// Closing the open database sends queries back to the connection's own.
+	second := m.db
+	m.focus = focusSidebar
+	m.selectSchemaRow(slices.Index(m.schemas, b))
+	press(m, "enter")
+	if m.schema != "" || m.db != base || m.conns[0].opened != nil {
+		t.Fatalf("schema=%q", m.schema)
+	}
+	if err := second.db.Ping(); err == nil {
+		t.Fatalf("the session on %s stayed open", b)
+	}
+	runSQL(t, m, "SELECT current_database()")
+	if m.resultFailed || m.resultGrid.rows[0][0] == b {
+		t.Fatalf("query ran in %v: %s", m.resultGrid.rows, m.resultMsg)
+	}
+	waitForNoSessions(t, admin, b)
+
+	// A database that goes away while open is closed on reconnecting, and the
+	// connection stays usable.
+	openDatabaseRow(t, m, a)
+	dropped := m.db
+	mustRun(t, admin, "DROP DATABASE "+a+" WITH (FORCE)")
+	m.focus = focusSidebar
+	m.selectConnRow(0)
+	press(m, "enter")
+	if !m.failed || !strings.Contains(m.flash, "but closed "+a) || !m.conns[0].connected {
+		t.Fatalf("flash = %q", m.flash)
+	}
+	if m.db != base || m.conns[0].opened != nil || m.schema != "" || slices.Contains(m.schemas, a) {
+		t.Fatalf("schema=%q databases=%v", m.schema, m.schemas)
+	}
+	if err := dropped.db.Ping(); err == nil {
+		t.Fatalf("the session on %s stayed open", a)
+	}
+	openDatabaseRow(t, m, b)
+}
+
+// waitForNoSessions waits for the server to end every session on database name, which
+// it does a moment after the client leaves.
+func waitForNoSessions(t *testing.T, m *model, name string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		n := scalar(t, m, "SELECT count(*) FROM pg_stat_activity WHERE datname = '"+name+"'")
+		if n == "0" {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s sessions still on %s", n, name)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

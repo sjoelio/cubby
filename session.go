@@ -32,6 +32,9 @@ type session struct {
 	schema    string // the schema chosen in the sidebar, if any
 	useSchema string // the statement that makes it the default on a new conn
 	guard     string // the statement that makes a new conn read-only, if the session is
+
+	databases bool   // the sidebar lists the server's databases: see browsesDatabases
+	database  string // the database this session was opened on from the sidebar, if any
 }
 
 func newSession(db *sql.DB) *session { return &session{db: db} }
