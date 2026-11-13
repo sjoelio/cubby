@@ -2371,7 +2371,7 @@ func (m *model) viewRow(g grid, ri, firstCol, lastCol int, widths []int, isData,
 		case m.editing && ri == m.rowCursor && c == m.colCursor:
 			m.cell.Width = max(widths[c]-1, 1)
 			parts = append(parts, lipgloss.NewStyle().Width(widths[c]).MaxWidth(widths[c]).Render(m.cell.View()))
-		case isCursorRow && c == m.colCursor && isData:
+		case isCursorRow && c == m.colCursor:
 			parts = append(parts, lipgloss.NewStyle().Foreground(cInk).Background(cCellBg).Bold(true).Render(text))
 		default:
 			parts = append(parts, withBg(style).Render(text))
