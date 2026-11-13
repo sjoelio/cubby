@@ -321,9 +321,29 @@ func openConnection(c connection) (*session, error) {
 	db.SetConnMaxIdleTime(30 * time.Second)
 	s := newSession(db)
 	s.tunnel = tunnel
+	s.databases = browsesDatabases(c)
 	if c.readOnly {
 		s.guard = dialectFor(c.kind).readOnlySQL()
 	}
+	return s, nil
+}
+
+// browsesDatabases reports a connection whose sidebar lists the server's databases. A
+// Postgres connection without a database lands in the one named after the user, and
+// cannot read the others: unlike MySQL schemas, each needs a session of its own.
+func browsesDatabases(c connection) bool {
+	return dialectFor(c.kind) == dPostgres && c.database == ""
+}
+
+// openDatabase prepares a session on database name, with all else as in c, including
+// the ssh tunnel and read-only. It does not connect yet.
+func openDatabase(c connection, name string) (*session, error) {
+	c.database = name
+	s, err := openConnection(c)
+	if err != nil {
+		return nil, err
+	}
+	s.databases, s.database = true, name
 	return s, nil
 }
 
@@ -384,6 +404,10 @@ func (d dialect) listSchemasSQL() string {
 		WHERE SCHEMA_NAME NOT IN ('mysql', 'information_schema', 'performance_schema', 'sys')
 		ORDER BY 1`
 }
+
+// listDatabasesSQL returns the name of each Postgres database that accepts connections,
+// leaving out the templates that new databases are copied from.
+const listDatabasesSQL = `SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY 1`
 
 // createSchemaSQL, dropSchemaSQL and renameSchemaSQL are the same on both servers where
 // they exist: MySQL takes SCHEMA as a synonym for DATABASE.

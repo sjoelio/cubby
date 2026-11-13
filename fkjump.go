@@ -56,7 +56,7 @@ func (m *model) followKey() tea.Cmd {
 	target := m.refTable(k)
 	if target < 0 {
 		name := cleanCell(k.refTable)
-		if m.browsing {
+		if m.browsing && !m.databases {
 			m.flash, m.failed = name+" is in schema "+cleanCell(k.refSchema)+": open that schema to see it", true
 		} else {
 			m.flash, m.failed = name+" is not listed", true
