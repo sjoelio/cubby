@@ -361,6 +361,10 @@ func loadMeta(ctx context.Context, db *session, t *dbTable) error {
 	if keyRows, err := queryAll(ctx, db, t.d.foreignKeysSQL(), t.schema, t.base, t.schema, t.base); err == nil {
 		t.foreignKeys, t.keysAsked = foreignKeysFrom(keyRows), true
 	}
+	guessQuery, guessArgs := t.guessedKeysQuery()
+	if rows, err := queryAll(ctx, db, guessQuery, guessArgs...); err == nil {
+		t.guessedKeys = guessedKeysFrom(t.schema, t.base, rows)
+	}
 	t.meta = [3]grid{
 		structure,
 		{headers: []string{"index", "columns", "unique", "origin"}, rows: indexRows},

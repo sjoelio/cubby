@@ -57,8 +57,7 @@ func loadConnections(path string) ([]connection, error) {
 	return conns, nil
 }
 
-// saveConnections replaces the file in one step, so that a crash cannot leave half of
-// it. The temporary file is created with mode 0600, and the rename keeps that mode.
+// saveConnections replaces the file in one step, so that a crash cannot leave half of it.
 func saveConnections(path string, conns []connection) error {
 	saved := make([]savedConnection, len(conns))
 	for i, c := range conns {
@@ -71,16 +70,22 @@ func saveConnections(path string, conns []connection) error {
 	if err != nil {
 		return err
 	}
+	return writeFileAtomic(path, append(data, '\n'))
+}
+
+// writeFileAtomic replaces the file at path with data in one step. The temporary file
+// is created with mode 0600, and the rename keeps that mode.
+func writeFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".connections-*")
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
 	}
@@ -117,6 +122,10 @@ func (m *model) restoreConns(path string) {
 	}
 	m.connsPath = path
 	m.conns = conns
+	// Without its history, completion still works: it only stops remembering joins.
+	if joins, err := loadJoins(joinsPathBeside(path)); err == nil {
+		m.joins, m.joinsPath = joins, joinsPathBeside(path)
+	}
 	if len(conns) > 0 {
 		m.flash = "Loaded saved connections: press enter to connect"
 	}
