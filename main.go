@@ -848,24 +848,14 @@ func (m *model) updateMain(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "f":
 		return m, m.startSearch()
 	case "[":
-		m.setTab((m.tab + len(tabs) - 1) % len(tabs))
+		m.goToTab((m.tabPos() + m.tabCount() - 1) % m.tabCount())
 		return m, nil
 	case "]":
-		m.setTab((m.tab + 1) % len(tabs))
+		m.goToTab((m.tabPos() + 1) % m.tabCount())
 		return m, nil
 	case "1", "2", "3", "4", "5":
 		m.setTab(int(key[0] - '1'))
 		return m, nil
-	case "<", ",", ">", ".":
-		if m.showsResultRow() {
-			delta := 1
-			if key == "<" || key == "," {
-				delta = len(m.results) - 1
-			}
-			m.selectResult((m.resultIdx + delta) % len(m.results))
-			m.rowCursor, m.colCursor = 0, 0
-			return m, nil
-		}
 	case "ctrl+s":
 		if len(m.table().pending()) == 0 {
 			m.flash = "Nothing to save"
@@ -1633,8 +1623,29 @@ func (m *model) selectResult(i int) {
 	m.resultGrid, m.resultMsg, m.resultFailed = r.grid, r.msg, r.failed
 }
 
-// showsResultRow reports whether the Results tab lists several results to pick from.
-func (m *model) showsResultRow() bool { return m.tab == resultsTab && len(m.results) > 1 }
+// showsSeveralResults reports whether the selected tab is one of several results of a run.
+func (m *model) showsSeveralResults() bool { return m.tab == resultsTab && len(m.results) > 1 }
+
+// tabCount counts the tabs: the fixed ones, then one per result of the last run.
+func (m *model) tabCount() int { return resultsTab + max(len(m.results), 1) }
+
+// tabPos is the selected tab's place among all tabs, results included.
+func (m *model) tabPos() int {
+	if m.tab == resultsTab {
+		return resultsTab + m.resultIdx
+	}
+	return m.tab
+}
+
+// goToTab selects the tab at place p among all tabs, results included.
+func (m *model) goToTab(p int) {
+	if p < resultsTab {
+		m.setTab(p)
+		return
+	}
+	m.selectResult(p - resultsTab)
+	m.setTab(resultsTab)
+}
 
 func (m *model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
@@ -1942,11 +1953,7 @@ func (m *model) gridHeight() int { return m.h - 2 - m.queryHeight() }
 
 // visibleRows is the pane height minus borders, tabs, header, rule and footer.
 func (m *model) visibleRows() int {
-	rows := m.gridHeight() - 6
-	if m.showsResultRow() {
-		rows--
-	}
-	return max(rows, 1)
+	return max(m.gridHeight()-6, 1)
 }
 
 func fit(s string, w int) string {
@@ -2143,25 +2150,25 @@ func (m *model) viewSidebar() string {
 	return pane(strings.Join(lines, "\n"), sidebarWidth, m.h-2, active)
 }
 
-func (m *model) viewTabs() string {
-	parts := []string{bold.Render(m.table().name) + "  "}
-	for i, name := range tabs {
-		if i == m.tab {
-			parts = append(parts, lipgloss.NewStyle().Foreground(cInk).Background(cCyan).Bold(true).Render(" "+name+" "))
-		} else {
-			parts = append(parts, muted.Render(" "+name+" "))
+// viewTabs draws the tabs, one per result of the last run after the fixed ones, scrolled
+// so that the selected tab shows.
+func (m *model) viewTabs(width int) string {
+	labels := make([]string, 0, m.tabCount())
+	for _, name := range tabs[:resultsTab] {
+		labels = append(labels, " "+name+" ")
+	}
+	several := len(m.results) > 1
+	if several {
+		for i, r := range m.results {
+			labels = append(labels, fmt.Sprintf(" #%d %s ", i+1, r.short))
 		}
+	} else {
+		labels = append(labels, " "+tabs[resultsTab]+" ")
 	}
-	return strings.Join(parts, "")
-}
+	failed := func(p int) bool { return several && p >= resultsTab && m.results[p-resultsTab].failed }
 
-// viewResultRow lists the results of a run, scrolled so that the selected one shows.
-func (m *model) viewResultRow(width int) string {
-	labels := make([]string, len(m.results))
-	for i, r := range m.results {
-		labels[i] = fmt.Sprintf(" %d %s ", i+1, r.short)
-	}
-	const moreWidth = 2 // room for the marks that say more results are off screen
+	head := bold.Render(m.table().name) + "  "
+	const moreWidth = 2 // room for the marks that say more tabs are off screen
 	room := func(from, to int) int {
 		used := 0
 		for _, l := range labels[from:to] {
@@ -2169,30 +2176,36 @@ func (m *model) viewResultRow(width int) string {
 		}
 		return used
 	}
-	first := m.resultIdx
-	for first > 0 && room(first-1, m.resultIdx+1) <= width-2*moreWidth {
+	pos := m.tabPos()
+	if room(pos, pos+1)+2*moreWidth > width-lipgloss.Width(head) {
+		head = "" // the table name gives way before the selected tab does
+	}
+	avail := width - lipgloss.Width(head)
+	first := pos
+	for first > 0 && room(first-1, pos+1) <= avail-2*moreWidth {
 		first--
 	}
-	last := m.resultIdx + 1
-	for last < len(labels) && room(first, last+1) <= width-2*moreWidth {
+	last := pos + 1
+	for last < len(labels) && room(first, last+1) <= avail-2*moreWidth {
 		last++
 	}
+
 	var out strings.Builder
+	out.WriteString(head)
 	if first > 0 {
 		out.WriteString(muted.Render("‹ "))
 	}
-	for i := first; i < last; i++ {
-		r := m.results[i]
+	for p := first; p < last; p++ {
 		style := muted
 		switch {
-		case i == m.resultIdx && r.failed:
+		case p == pos && failed(p):
 			style = lipgloss.NewStyle().Foreground(cInk).Background(cPink).Bold(true)
-		case i == m.resultIdx:
+		case p == pos:
 			style = lipgloss.NewStyle().Foreground(cInk).Background(cCyan).Bold(true)
-		case r.failed:
+		case failed(p):
 			style = lipgloss.NewStyle().Foreground(cPink)
 		}
-		out.WriteString(style.Render(labels[i]))
+		out.WriteString(style.Render(labels[p]))
 	}
 	if last < len(labels) {
 		out.WriteString(muted.Render(" ›"))
@@ -2259,10 +2272,7 @@ func (m *model) viewGrid() string {
 		header = append(header, lipgloss.NewStyle().Foreground(cBlue).Bold(true).Render(fit(cellText(g.headers[c]), widths[c])))
 		rule = append(rule, muted.Render(strings.Repeat("─", widths[c])))
 	}
-	lines := []string{m.viewTabs()}
-	if m.showsResultRow() {
-		lines = append(lines, m.viewResultRow(inner))
-	}
+	lines := []string{m.viewTabs(inner)}
 	lines = append(lines,
 		strings.Repeat(" ", markerWidth)+strings.Join(header, sep),
 		strings.Repeat(" ", markerWidth)+strings.Join(rule, muted.Render("─┼─")),
@@ -2307,7 +2317,7 @@ func (m *model) viewGrid() string {
 			footer += fmt.Sprintf("  ·  first %d rows only", maxRows)
 		}
 	}
-	if m.showsResultRow() {
+	if m.showsSeveralResults() {
 		sql := m.results[m.resultIdx].sql
 		if footer != "" {
 			sql = "  ·  " + sql
@@ -2466,9 +2476,6 @@ func (m *model) viewStatus() string {
 	default:
 		hints = []string{key("e", "edit"), key("n", "new"), key("d", "duplicate"), key("x", "delete"), key("u", "undo"), key("^S", "save"),
 			key("space", "mark"), key("a", "all"), key("y", "copy"), key("v", "view"), key("[ ]", "tabs"), key("/", "sql"), key("tab", "sidebar"), key("q", "quit")}
-		if m.showsResultRow() {
-			hints = append([]string{key("< >", "result")}, hints...)
-		}
 		if len(m.jumps) > 0 {
 			hints = append([]string{key("b", "back")}, hints...)
 		}
