@@ -221,6 +221,12 @@ func TestServers(t *testing.T) {
 				if len(big.rows) != maxRows+1 || big.rows[m.rowCursor].cells[0] != "1005" {
 					t.Fatalf("%d rows", len(big.rows))
 				}
+				// As after a reload, which reads only the table on screen: back reads it again.
+				*ref = dbTable{d: ref.d, schema: ref.schema, base: ref.base, name: ref.name, qualified: ref.qualified, pk: -1}
+				press(m, "b")
+				if m.failed || m.table() != ref || !ref.loaded || ref.rows[m.rowCursor].cells[0] != "1" || m.colCursor != 1 {
+					t.Fatalf("on %s: %s", m.table().name, m.flash)
+				}
 			})
 
 			if sc.kind == "Postgres" {
