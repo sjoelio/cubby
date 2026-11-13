@@ -225,7 +225,7 @@ func TestCopyModalKeys(t *testing.T) {
 		t.Fatalf("esc: screen=%d clipboard=%q", m.screen, *got)
 	}
 	// Arrows wrap around, and the last format used comes first next time.
-	press(m, "y", "up", "enter")
+	press(m, "y", "up", "up", "enter")
 	if !strings.HasPrefix(*got, "INSERT") {
 		t.Fatalf("clipboard=%q", *got)
 	}
