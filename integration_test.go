@@ -189,6 +189,40 @@ func TestServers(t *testing.T) {
 				}
 			})
 
+			t.Run("a foreign key leads to its row, past the loaded rows too", func(t *testing.T) {
+				mustRun(t, m, "DROP TABLE IF EXISTS dbtui_ref", "DROP TABLE IF EXISTS dbtui_big",
+					"CREATE TABLE dbtui_big (id INT PRIMARY KEY, v VARCHAR(10))",
+					"INSERT INTO dbtui_big SELECT n, 'v' FROM (SELECT a.n * 1000 + b.n * 100 + c.n * 10 + d.n + 1 n FROM "+
+						mysqlDigits("a")+", "+mysqlDigits("b")+", "+mysqlDigits("c")+", "+mysqlDigits("d")+") x WHERE n <= 1005",
+					"CREATE TABLE dbtui_ref (id INT PRIMARY KEY, big_id INT, CONSTRAINT dbtui_ref_fk FOREIGN KEY (big_id) REFERENCES dbtui_big (id))",
+					"INSERT INTO dbtui_ref VALUES (1, 1005), (2, 3)",
+				)
+				defer mustRun(t, m, "DROP TABLE dbtui_ref", "DROP TABLE dbtui_big")
+				m := connected(t, c)
+				ref := openNamed(t, m, "dbtui_ref")
+				// As if never opened, so following the key reads it.
+				big := m.tables[slices.IndexFunc(m.tables, func(t *dbTable) bool { return t.base == "dbtui_big" })]
+				*big = dbTable{d: big.d, schema: big.schema, base: big.base, name: big.name, qualified: big.qualified, pk: -1}
+				m.focus, m.rowCursor, m.colCursor = focusGrid, 1, 1
+				press(m, "o")
+				if m.failed || m.table() != big || !big.loaded || big.rows[m.rowCursor].cells[0] != "3" {
+					t.Fatalf("on %s: %s", m.table().name, m.flash)
+				}
+				m.tableIdx = slices.Index(m.tables, ref)
+				m.rowCursor, m.colCursor = 0, 1
+				press(m, "o")
+				if m.failed || m.table() != big || big.rows[m.rowCursor].cells[0] != "1005" || len(big.rows) != maxRows+1 {
+					t.Fatalf("on %s with %d rows: %s", m.table().name, len(big.rows), m.flash)
+				}
+				// Read once: following the key again finds the row among those loaded.
+				m.tableIdx = slices.Index(m.tables, ref)
+				m.rowCursor, m.colCursor = 0, 1
+				press(m, "o")
+				if len(big.rows) != maxRows+1 || big.rows[m.rowCursor].cells[0] != "1005" {
+					t.Fatalf("%d rows", len(big.rows))
+				}
+			})
+
 			if sc.kind == "Postgres" {
 				t.Run("rows without columns do not crash the grid", func(t *testing.T) {
 					runSQL(t, m, "SELECT FROM generate_series(1, 3)")

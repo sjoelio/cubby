@@ -356,6 +356,11 @@ func loadMeta(ctx context.Context, db *session, t *dbTable) error {
 		}
 		structure.rows = append(structure.rows, []string{c[0], c[1], fmt.Sprint(c[2] == "YES"), c[3], fmt.Sprint(isPK)})
 	}
+	// The keys let the grid follow a reference. Without them it cannot, but the table
+	// still opens, and completion asks again.
+	if keyRows, err := queryAll(ctx, db, t.d.foreignKeysSQL(), t.schema, t.base, t.schema, t.base); err == nil {
+		t.foreignKeys, t.keysAsked = foreignKeysFrom(keyRows), true
+	}
 	t.meta = [3]grid{
 		structure,
 		{headers: []string{"index", "columns", "unique", "origin"}, rows: indexRows},

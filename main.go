@@ -1370,6 +1370,8 @@ func (m *model) updateGrid(key string) (tea.Model, tea.Cmd) {
 		m.startCopy()
 	case "v":
 		m.startCellView()
+	case "o":
+		return m, m.followKey()
 	}
 	m.clamp()
 	return m, nil
@@ -2461,6 +2463,9 @@ func (m *model) viewStatus() string {
 			key("space", "mark"), key("a", "all"), key("y", "copy"), key("v", "view"), key("[ ]", "tabs"), key("/", "sql"), key("tab", "sidebar"), key("q", "quit")}
 		if m.showsResultRow() {
 			hints = append([]string{key("< >", "result")}, hints...)
+		}
+		if k, ok := m.cursorKey(); ok {
+			hints = append([]string{key("o", "go to "+cleanCell(k.refTable))}, hints...)
 		}
 	}
 	// Drop hints from the end when they do not fit next to the status text.
