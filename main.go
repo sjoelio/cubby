@@ -62,6 +62,7 @@ const (
 	screenConfirm
 	screenSchemaName
 	screenCopy
+	screenCell
 )
 
 var tabs = []string{"Data", "Structure", "Indexes", "Constraints", "Results"}
@@ -375,6 +376,7 @@ type model struct {
 	copyPos    int        // the selected line of the copy modal
 	copyFormat copyFormat // the last format used, which the modal selects first
 	clipboard  func(string) error
+	viewing    *cellView // what the cell viewer shows, while it is open
 
 	busy       string // the background operation in progress, if any
 	busyCancel context.CancelFunc
@@ -790,6 +792,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateSchemaName(msg)
 		case screenCopy:
 			return m.updateCopy(msg)
+		case screenCell:
+			return m.updateCellView(msg)
 		}
 		switch {
 		case m.editing:
@@ -1364,6 +1368,8 @@ func (m *model) updateGrid(key string) (tea.Model, tea.Cmd) {
 		m.clearMarks(len(g.rows))
 	case "y":
 		m.startCopy()
+	case "v":
+		m.startCellView()
 	}
 	m.clamp()
 	return m, nil
@@ -2017,6 +2023,8 @@ func (m *model) View() string {
 		return lipgloss.Place(m.w, m.h, lipgloss.Center, lipgloss.Center, m.viewSchemaName())
 	case screenCopy:
 		return lipgloss.Place(m.w, m.h, lipgloss.Center, lipgloss.Center, m.viewCopy())
+	case screenCell:
+		return lipgloss.Place(m.w, m.h, lipgloss.Center, lipgloss.Center, m.viewCellView())
 	}
 	right := lipgloss.JoinVertical(lipgloss.Left, m.viewGrid(), m.viewQuery())
 	body := lipgloss.JoinHorizontal(lipgloss.Top, m.viewSidebar(), right)
@@ -2450,7 +2458,7 @@ func (m *model) viewStatus() string {
 		hints = append(hints, key("f", "find table"), key("/", "sql"), key("tab", "grid"), key("q", "quit"))
 	default:
 		hints = []string{key("e", "edit"), key("n", "new"), key("d", "duplicate"), key("x", "delete"), key("u", "undo"), key("^S", "save"),
-			key("space", "mark"), key("a", "all"), key("y", "copy"), key("[ ]", "tabs"), key("/", "sql"), key("tab", "sidebar"), key("q", "quit")}
+			key("space", "mark"), key("a", "all"), key("y", "copy"), key("v", "view"), key("[ ]", "tabs"), key("/", "sql"), key("tab", "sidebar"), key("q", "quit")}
 		if m.showsResultRow() {
 			hints = append([]string{key("< >", "result")}, hints...)
 		}

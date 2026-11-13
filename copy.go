@@ -18,6 +18,7 @@ const (
 	copyText copyFormat = iota
 	copyTable
 	copySQL
+	copyCell
 )
 
 // copyChoices describes each format in the copy modal, in the order it lists them.
@@ -29,6 +30,7 @@ var copyChoices = []struct {
 	{copyText, "r", "Raw text", "values only, tab-separated"},
 	{copyTable, "t", "Table", "aligned, with headers"},
 	{copySQL, "s", "SQL insert", "multi-row INSERT, split at the server's limit"},
+	{copyCell, "c", "Cell value", "the value under the cursor, as is"},
 }
 
 // placeholderTable stands in for the target of an INSERT made from a query's result,
@@ -49,6 +51,8 @@ type copyJob struct {
 	table     string       // the target of an INSERT, ready for use in SQL
 	types     []string     // each column's type, or nil when unknown
 	generated map[int]bool // columns an INSERT leaves out
+
+	column, cell string // the cursor's column and value, offered when no row is marked
 }
 
 // copiedMsg says how writing to the clipboard ended.
@@ -140,17 +144,19 @@ func (m *model) startCopy() {
 			rows = append(rows, slices.Clone(r))
 		}
 	}
-	if len(rows) == 0 {
-		rows = [][]string{slices.Clone(g.rows[m.rowCursor])}
-	}
 	t := m.table()
 	job := &copyJob{
 		headers: g.headers,
-		rows:    rows,
 		formats: []copyFormat{copyText, copyTable},
 		d:       m.dialect(),
 		db:      m.db,
 	}
+	cursorRow := len(rows) == 0
+	if cursorRow {
+		rows = [][]string{slices.Clone(g.rows[m.rowCursor])}
+		job.column, job.cell = g.headers[m.colCursor], g.rows[m.rowCursor][m.colCursor]
+	}
+	job.rows = rows
 	source := t.name + " " + tabs[m.tab]
 	switch m.tab {
 	case 0:
@@ -169,6 +175,9 @@ func (m *model) startCopy() {
 	job.title = "Copy " + rowCount(len(rows)) + " from " + source
 	if g.capped && len(rows) == len(g.rows) {
 		job.note = fmt.Sprintf("Only the %s loaded here: more exist on the server", rowCount(len(rows)))
+	}
+	if cursorRow {
+		job.formats = append(job.formats, copyCell)
 	}
 	m.copying = job
 	m.copyPos = max(slices.Index(job.formats, m.copyFormat), 0)
@@ -202,6 +211,10 @@ func (m *model) updateCopy(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // why the job holds its own copy of the rows.
 func (m *model) copyAs(f copyFormat) tea.Cmd {
 	job, write, parent := m.copying, m.clipboard, m.asideCtx
+	if f == copyCell {
+		m.screen, m.copying, m.copyFormat = screenMain, nil, f
+		return m.copyValue(job.column, job.cell)
+	}
 	done := "Copied " + rowCount(len(job.rows)) + " as " + strings.ToLower(copyChoices[f].name)
 	m.screen, m.copying, m.copyFormat = screenMain, nil, f
 	return m.spawn(func() tea.Msg {
