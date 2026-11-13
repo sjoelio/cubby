@@ -129,6 +129,7 @@ type dbTable struct {
 	columnsAsked  bool     // listedColumns was requested, whether or not that worked
 
 	foreignKeys []foreignKey // from or to this table, read for completion
+	guessedKeys []foreignKey // columns elsewhere whose name points to this table, read with foreignKeys
 	keysAsked   bool         // foreignKeys was requested, whether or not that worked
 }
 
@@ -328,11 +329,13 @@ type model struct {
 	focus  focusArea
 
 	conns      []connection
-	connsPath  string   // the file that keeps conns; empty means they are not saved
-	activeConn int      // -1 until a connection opens
-	browsing   bool     // the session has no default schema, so schemas are listed
-	schemas    []string // only while browsing
-	schema     string   // the schema whose tables are listed while browsing, if any
+	connsPath  string                 // the file that keeps conns; empty means they are not saved
+	joins      map[string]joinHistory // the joins last accepted, by connection name
+	joinsPath  string                 // the file that keeps joins; empty means they are not saved
+	activeConn int                    // -1 until a connection opens
+	browsing   bool                   // the session has no default schema, so schemas are listed
+	schemas    []string               // only while browsing
+	schema     string                 // the schema whose tables are listed while browsing, if any
 	tables     []*dbTable
 	search     textinput.Model // filters the tables in the sidebar
 	sideCursor int

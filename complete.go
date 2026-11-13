@@ -27,6 +27,7 @@ const (
 // suggestion is one thing that can replace the word at the cursor.
 type suggestion struct {
 	text, kind string
+	link       *joinLink // for a join, what is remembered of it once accepted
 }
 
 // completionSet is what can replace the word at the cursor.
@@ -367,7 +368,7 @@ func qualifierTable(parts []string, refs []tableRef, tables []*dbTable) *dbTable
 // cursor, each with the join's condition: first the tables they point to, then those
 // that point to them. A table already in the query is left out, except that a table
 // can join itself once.
-func (sp spot) joinCandidates(tables []*dbTable, d dialect, lower string, quoted, lowerWords bool) []candidate {
+func (sp spot) joinCandidates(tables []*dbTable, d dialect, history joinHistory, lower string, quoted, lowerWords bool) []candidate {
 	taken := map[string]bool{} // the names that a new table cannot go by
 	uses := map[*dbTable]int{}
 	for _, r := range sp.scopeRefs {
@@ -399,16 +400,17 @@ func (sp spot) joinCandidates(tables []*dbTable, d dialect, lower string, quoted
 			text += " " + toName
 		}
 		text += " " + onCondition(d, lowerWords, toName, r, from, toColumns, fromColumns)
-		cs = append(cs, candidate{suggestion{text, kindJoin}, rank})
+		link := newJoinLink(from, to.schema, to.base, toColumns, fromColumns)
+		cs = append(cs, candidate{suggestion{text, kindJoin, &link}, rank})
 	}
 	eachLink(sp.joinFrom, tables, add)
-	return cs
+	return history.sorted(cs)
 }
 
 // conditionCandidates offers the condition of a join whose table is written but not
 // yet linked. The word being typed can be the table's alias, which comes first, or
 // the start of ON. The alias stays as typed: quoting it could change its meaning.
-func (sp spot) conditionCandidates(tables []*dbTable, d dialect, word string, quoted, lowerWords bool) []candidate {
+func (sp spot) conditionCandidates(tables []*dbTable, d dialect, history joinHistory, word string, quoted, lowerWords bool) []candidate {
 	joined := *sp.joined
 	to := findTable(tables, joined.schema, joined.name)
 	if to == nil {
@@ -443,16 +445,17 @@ func (sp spot) conditionCandidates(tables []*dbTable, d dialect, word string, qu
 		if findTable(tables, schema, base) != to {
 			return
 		}
+		link := newJoinLink(from, to.schema, to.base, toColumns, fromColumns)
 		if typesAlias {
 			text := alias + " " + onCondition(d, lowerWords, alias, r, from, toColumns, fromColumns)
-			aliased = append(aliased, candidate{suggestion{text, kindJoin}, matchPrefix})
+			aliased = append(aliased, candidate{suggestion{text, kindJoin, &link}, matchPrefix})
 		}
 		if typesOn {
 			text := onCondition(d, onLower, name, r, from, toColumns, fromColumns)
-			plain = append(plain, candidate{suggestion{text, kindJoin}, matchPrefix})
+			plain = append(plain, candidate{suggestion{text, kindJoin, &link}, matchPrefix})
 		}
 	})
-	return append(aliased, plain...)
+	return append(history.sorted(aliased), history.sorted(plain)...)
 }
 
 // goesBy is the lower-case name that the rest of the query knows a table by.
@@ -463,9 +466,9 @@ func (r tableRef) goesBy() string {
 	return strings.ToLower(r.name)
 }
 
-// eachLink calls visit for each foreign key of the tables in refs, with the other
-// table's name and the columns on either side: first the keys those tables hold, then
-// the keys that point to them.
+// eachLink calls visit for each link of the tables in refs, with the other table's
+// name and the columns on either side: first the links from those tables, then the
+// links to them. Declared keys come before the links that column names suggest.
 func eachLink(refs []tableRef, tables []*dbTable, visit func(r tableRef, from *dbTable, schema, base string, toColumns, fromColumns []string)) {
 	for _, pointing := range []bool{true, false} {
 		for _, r := range refs {
@@ -473,7 +476,7 @@ func eachLink(refs []tableRef, tables []*dbTable, visit func(r tableRef, from *d
 			if from == nil {
 				continue
 			}
-			for _, k := range from.foreignKeys {
+			for _, k := range from.links(tables) {
 				switch {
 				case pointing && strings.EqualFold(k.schema, from.schema) && strings.EqualFold(k.table, from.base):
 					visit(r, from, k.refSchema, k.refTable, k.refColumns, k.columns)
@@ -505,6 +508,11 @@ func onCondition(d dialect, lowerWords bool, toName string, r tableRef, from *db
 // completions returns what could replace the word being typed. before and after
 // are the query text on each side of the cursor.
 func completions(before, after string, tables []*dbTable, d dialect) completionSet {
+	return completionsWith(before, after, tables, d, nil)
+}
+
+// completionsWith is completions with the joins accepted before, which come first.
+func completionsWith(before, after string, tables []*dbTable, d dialect, history joinHistory) completionSet {
 	var out completionSet
 	toks, end, openAt := d.lex(before)
 	var word string // the typed part of the name, without its quote
@@ -589,7 +597,7 @@ func completions(before, after string, tables []*dbTable, d dialect) completionS
 		for _, t := range ts {
 			for _, c := range t.knownColumns() {
 				if rank := matchName(lower, c); rank != matchNone {
-					cs = append(cs, candidate{suggestion{d.nameText(c, quoted), kindColumn}, rank})
+					cs = append(cs, candidate{suggestion{text: d.nameText(c, quoted), kind: kindColumn}, rank})
 				}
 			}
 		}
@@ -599,7 +607,7 @@ func completions(before, after string, tables []*dbTable, d dialect) completionS
 		var cs []candidate
 		for _, t := range tables {
 			if rank := bestMatch(matchName(lower, t.base), matchName(lower, t.name)); rank != matchNone {
-				cs = append(cs, candidate{suggestion{t.completionText(quoted), kindTable}, rank})
+				cs = append(cs, candidate{suggestion{text: t.completionText(quoted), kind: kindTable}, rank})
 			}
 		}
 		return cs
@@ -611,7 +619,7 @@ func completions(before, after string, tables []*dbTable, d dialect) completionS
 				continue
 			}
 			if rank := matchName(lower, t.base); rank != matchNone {
-				cs = append(cs, candidate{suggestion{d.nameText(t.base, quoted), kindTable}, rank})
+				cs = append(cs, candidate{suggestion{text: d.nameText(t.base, quoted), kind: kindTable}, rank})
 			}
 		}
 		return cs
@@ -645,16 +653,16 @@ func completions(before, after string, tables []*dbTable, d dialect) completionS
 		switch {
 		case !sp.fullJoin:
 		case sp.joinSlot:
-			joins = sp.joinCandidates(tables, d, lower, quoted, lastKeywordLower)
+			joins = sp.joinCandidates(tables, d, history, lower, quoted, lastKeywordLower)
 		case !quoted && out.tail == "" && (upper == "JOIN" || upper == "STRAIGHT_JOIN") &&
 			d.words().has[upper] && slices.Contains(sp.words, upper):
 			// The keyword is written but the cursor is still on it: it stays as typed.
-			joins = sp.joinCandidates(tables, d, "", false, word == lower)
+			joins = sp.joinCandidates(tables, d, history, "", false, word == lower)
 			for i := range joins {
 				joins[i].text = word + " " + joins[i].text
 			}
 		case sp.joined != nil && (out.tail == "" || (quoted && out.tail == string(d.identQuote()))):
-			joins = sp.conditionCandidates(tables, d, word, quoted, lastKeywordLower)
+			joins = sp.conditionCandidates(tables, d, history, word, quoted, lastKeywordLower)
 		}
 		if !sp.tables && word != "" {
 			secondary = matchingTables()
@@ -662,13 +670,13 @@ func completions(before, after string, tables []*dbTable, d dialect) completionS
 		if !quoted && !sp.noWords && (word != "" || sp.wordsAlone) {
 			for _, w := range sp.words {
 				if kind := d.words().kindOf(w); kind != "" && wordFits(w, lower) {
-					fitting = append(fitting, suggestion{wordCase(w), kind})
+					fitting = append(fitting, suggestion{text: wordCase(w), kind: kind})
 				}
 			}
 			if word != "" && !sp.tables {
 				for _, it := range d.words().all {
 					if strings.HasPrefix(strings.ToLower(it.text), lower) {
-						others = append(others, suggestion{wordCase(it.text), it.kind})
+						others = append(others, suggestion{text: wordCase(it.text), kind: it.kind})
 					}
 				}
 			}
@@ -731,7 +739,7 @@ func (m *model) queryState() completionSet {
 	col := min(info.StartColumn+info.ColumnOffset, len(current))
 	before := strings.Join(append(lines[:row:row], string(current[:col])), "\n")
 	after := strings.Join(append([]string{string(current[col:])}, lines[row+1:]...), "\n")
-	return completions(before, after, m.tables, m.dialect())
+	return completionsWith(before, after, m.tables, m.dialect(), m.joinHistory())
 }
 
 // queryCompletions returns what the SQL box offers at its cursor.
@@ -750,6 +758,9 @@ func (m *model) acceptCompletion(c completionSet, item suggestion) tea.Cmd {
 	}
 	for range []rune(c.prefix) {
 		m.query, _ = m.query.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	}
+	if item.link != nil {
+		m.rememberJoin(*item.link)
 	}
 	addSpace := c.spaceAfter && (item.kind == kindKeyword || item.kind == kindType)
 	text := item.text
@@ -839,9 +850,10 @@ func (m *model) applyColumns(msg columnsMsg) {
 	}
 }
 
-// foreignKeysMsg carries foreign keys read for completion.
+// foreignKeysMsg carries foreign keys read for completion, and the columns whose
+// names point to a table.
 type foreignKeysMsg struct {
-	keys map[*dbTable][]foreignKey
+	keys, guessed map[*dbTable][]foreignKey
 }
 
 // fetchForCompletion reads what completion lacks about the tables the statement names.
@@ -860,27 +872,37 @@ func (m *model) fetchForeignKeys() tea.Cmd {
 	type target struct {
 		table               *dbTable
 		query, schema, base string
+		guessQuery          string
+		guessArgs           []any
 	}
 	targets := make([]target, len(need))
 	for i, t := range need {
 		t.keysAsked = true
-		targets[i] = target{t, t.d.foreignKeysSQL(), t.schema, t.base}
+		targets[i] = target{table: t, query: t.d.foreignKeysSQL(), schema: t.schema, base: t.base}
+		targets[i].guessQuery, targets[i].guessArgs = t.guessedKeysQuery()
 	}
 	db, parent := m.db, m.asideCtx
 	return m.spawn(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
-		found := map[*dbTable][]foreignKey{}
-		for _, t := range targets {
-			rows, err := db.QueryAside(ctx, t.query, t.schema, t.base, t.schema, t.base)
+		read := func(query string, args ...any) ([][]string, bool) {
+			rows, err := db.QueryAside(ctx, query, args...)
 			if err != nil {
-				continue
+				return nil, false
 			}
-			if _, data, _, err := readRows(rows, 0, nil); err == nil {
-				found[t.table] = foreignKeysFrom(data)
+			_, data, _, err := readRows(rows, 0, nil)
+			return data, err == nil
+		}
+		msg := foreignKeysMsg{map[*dbTable][]foreignKey{}, map[*dbTable][]foreignKey{}}
+		for _, t := range targets {
+			if data, ok := read(t.query, t.schema, t.base, t.schema, t.base); ok {
+				msg.keys[t.table] = foreignKeysFrom(data)
+			}
+			if data, ok := read(t.guessQuery, t.guessArgs...); ok {
+				msg.guessed[t.table] = guessedKeysFrom(t.schema, t.base, data)
 			}
 		}
-		return foreignKeysMsg{found}
+		return msg
 	})
 }
 
@@ -890,7 +912,10 @@ func (m *model) applyForeignKeys(msg foreignKeysMsg) {
 	for t, keys := range msg.keys {
 		t.foreignKeys = keys
 	}
-	if len(msg.keys) > 0 {
+	for t, keys := range msg.guessed {
+		t.guessedKeys = keys
+	}
+	if len(msg.keys) > 0 || len(msg.guessed) > 0 {
 		m.suggIdx = 0
 	}
 }
