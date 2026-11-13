@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 )
 
 // longCell puts value in the name column of the first row of a small table, with the
@@ -95,7 +98,7 @@ func TestCellViewerOnReadOnlyTabs(t *testing.T) {
 	m := offline(t, 120, 30)
 	m.resultGrid = grid{headers: []string{"n", "doc"}, rows: [][]string{{"1", "hello"}}, types: []string{"int4", "text"}}
 	press(m, "5", "l", "v")
-	if view := m.View(); m.screen != screenCell || !strings.Contains(view, "doc") || !strings.Contains(view, "text  ·  5 characters") {
+	if view := m.View(); m.screen != screenCell || !strings.Contains(view, "doc") || !strings.Contains(view, "row 1  ·  text  ·  5 characters") {
 		t.Fatalf("screen=%d view:\n%s", m.screen, view)
 	}
 	press(m, "esc")
@@ -133,5 +136,24 @@ func TestCopyCellValue(t *testing.T) {
 	// The format used last is not offered, so the first is selected.
 	if m.copyPos != 0 {
 		t.Fatalf("copyPos=%d", m.copyPos)
+	}
+}
+
+func TestCursorCellIsHighlightedOnEveryTab(t *testing.T) {
+	before := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	t.Cleanup(func() { lipgloss.SetColorProfile(before) })
+	highlight := lipgloss.NewStyle().Foreground(cInk).Background(cCellBg).Bold(true)
+
+	m := offline(t, 120, 30)
+	m.resultGrid = grid{headers: []string{"n", "doc"}, rows: [][]string{{"1", "hello"}, {"2", "world"}}}
+	for _, tab := range []string{"1", "2", "5"} {
+		press(m, tab, "j", "l")
+		g := m.gridData()
+		// The cell is padded to its column's width, so look for its start.
+		want := strings.TrimSuffix(highlight.Render(g.rows[m.rowCursor][m.colCursor]), "\x1b[0m")
+		if view := m.View(); !strings.Contains(view, want) {
+			t.Errorf("tab %s: the cell at row %d, column %d is not highlighted", tab, m.rowCursor, m.colCursor)
+		}
 	}
 }

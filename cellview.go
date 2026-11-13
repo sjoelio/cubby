@@ -17,6 +17,7 @@ import (
 // while the viewer is open can replace the grid.
 type cellView struct {
 	column string
+	row    int    // counted from 1
 	typ    string // the column's type, or "" when unknown
 	value  string
 	pretty bool // the value is JSON, shown indented
@@ -35,7 +36,7 @@ func (m *model) startCellView() {
 		m.flash = "No value to view"
 		return
 	}
-	v := &cellView{column: g.headers[m.colCursor], value: g.rows[m.rowCursor][m.colCursor]}
+	v := &cellView{column: g.headers[m.colCursor], row: m.rowCursor + 1, value: g.rows[m.rowCursor][m.colCursor]}
 	types := g.types
 	if m.tab == 0 {
 		types = m.table().types
@@ -122,7 +123,7 @@ func (m *model) viewCellView() string {
 	v.wrap(width)
 	v.top = max(min(v.top, len(v.lines)-height), 0)
 
-	about := []string{}
+	about := []string{fmt.Sprintf("row %d", v.row)}
 	if v.typ != "" {
 		about = append(about, v.typ)
 	}
