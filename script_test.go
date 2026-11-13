@@ -87,12 +87,15 @@ func TestResultsCanBeSwitched(t *testing.T) {
 		queryResult{sql: "select * from licenses", headers: []string{"seats"}, rows: [][]string{{"12"}, {"13"}}},
 	)
 	view := m.View()
-	for _, want := range []string{"1 1 rows", "2 2 rows", "ann@x", "select * from users", "< > result"} {
+	for _, want := range []string{"Constraints  #1 1 rows  #2 2 rows ", "ann@x", "select * from users"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in:\n%s", want, view)
 		}
 	}
-	press(m, "j", ">")
+	if strings.Contains(view, " Results ") {
+		t.Fatalf("results listed apart from their tabs:\n%s", view)
+	}
+	press(m, "j", "]")
 	view = m.View()
 	if !strings.Contains(view, "seats") || strings.Contains(view, "ann@x") || !strings.Contains(view, "select * from licenses") {
 		t.Fatalf("second result:\n%s", view)
@@ -100,24 +103,32 @@ func TestResultsCanBeSwitched(t *testing.T) {
 	if m.rowCursor != 0 {
 		t.Fatalf("row cursor %d", m.rowCursor)
 	}
-	press(m, ">")
-	if m.resultIdx != 0 {
-		t.Fatalf("did not wrap: %d", m.resultIdx)
+	press(m, "]")
+	if m.tab != 0 {
+		t.Fatalf("did not wrap to the first tab: tab %d", m.tab)
 	}
-	press(m, "<")
-	if m.resultIdx != 1 {
-		t.Fatalf("did not wrap back: %d", m.resultIdx)
+	press(m, "[")
+	if m.tab != resultsTab || m.resultIdx != 1 {
+		t.Fatalf("did not wrap back to the last result: tab %d, result %d", m.tab, m.resultIdx)
 	}
-	press(m, "1", ">")
-	if m.resultIdx != 1 || m.tab != 0 {
-		t.Fatalf("another tab changed the result: %d", m.resultIdx)
+	press(m, "[")
+	if m.tab != resultsTab || m.resultIdx != 0 {
+		t.Fatalf("did not step to the first result: tab %d, result %d", m.tab, m.resultIdx)
+	}
+	press(m, "[")
+	if m.tab != 3 {
+		t.Fatalf("did not step back to Constraints: tab %d", m.tab)
+	}
+	press(m, "]", "]", "1", "5")
+	if m.tab != resultsTab || m.resultIdx != 1 {
+		t.Fatalf("5 did not return to the selected result: tab %d, result %d", m.tab, m.resultIdx)
 	}
 }
 
 func TestOneResultListsNoRow(t *testing.T) {
 	m := offline(t, 120, 30)
 	finishScript(m, queryResult{sql: "select 1", headers: []string{"n"}, rows: [][]string{{"1"}}})
-	if s := m.View(); strings.Contains(s, "select 1") || strings.Contains(s, "< >") {
+	if s := m.View(); strings.Contains(s, "select 1") || strings.Contains(s, "#1") || !strings.Contains(s, " Results ") {
 		t.Fatalf("view:\n%s", s)
 	}
 }
@@ -161,7 +172,7 @@ func TestFailureSaysWhatDidNotRun(t *testing.T) {
 	if !strings.Contains(m.viewTitle(), "transaction open") {
 		t.Fatalf("title: %s", m.viewTitle())
 	}
-	press(m, ">")
+	press(m, "]")
 	if !strings.Contains(m.View(), "Did not run, because statement 2 failed") {
 		t.Fatalf("view:\n%s", m.View())
 	}
@@ -175,9 +186,12 @@ func TestManyResultsKeepTheSelectedOneVisible(t *testing.T) {
 	}
 	finishScript(m, results...)
 	for range len(results) {
-		press(m, ">")
-		label := fmt.Sprintf(" %d 1 rows ", m.resultIdx+1)
-		row := m.viewResultRow(70 - sidebarWidth - 2)
+		press(m, "]")
+		if m.tab != resultsTab {
+			press(m, "5")
+		}
+		label := fmt.Sprintf(" #%d 1 rows ", m.resultIdx+1)
+		row := m.viewTabs(70 - sidebarWidth - 2)
 		if !strings.Contains(row, label) {
 			t.Fatalf("no %q in %q", label, row)
 		}
@@ -258,7 +272,7 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 		if got := m.resultGrid.rows; len(got) != 1 || got[0][0] != "ann" {
 			t.Fatalf("first = %v", got)
 		}
-		press(m, ">")
+		press(m, "]")
 		if got := m.resultGrid; len(got.rows) != 2 || got.headers[1] != "name" || got.rows[1][1] != "bob" {
 			t.Fatalf("second = %+v", got)
 		}
@@ -397,7 +411,7 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 		if len(fresh.resultGrid.rows) != maxRows {
 			t.Fatalf("first has %d rows", len(fresh.resultGrid.rows))
 		}
-		press(fresh, ">")
+		press(fresh, "]")
 		if fresh.resultGrid.rows[0][0] != "42" {
 			t.Fatalf("second = %+v", fresh.resultGrid)
 		}
