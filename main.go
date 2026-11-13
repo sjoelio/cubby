@@ -129,7 +129,6 @@ type dbTable struct {
 	columnsAsked  bool     // listedColumns was requested, whether or not that worked
 
 	foreignKeys []foreignKey // from or to this table, read for completion
-	guessedKeys []foreignKey // columns elsewhere whose name points to this table, read with foreignKeys
 	keysAsked   bool         // foreignKeys was requested, whether or not that worked
 }
 

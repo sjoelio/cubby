@@ -466,9 +466,9 @@ func (r tableRef) goesBy() string {
 	return strings.ToLower(r.name)
 }
 
-// eachLink calls visit for each link of the tables in refs, with the other table's
-// name and the columns on either side: first the links from those tables, then the
-// links to them. Declared keys come before the links that column names suggest.
+// eachLink calls visit for each foreign key of the tables in refs, with the other
+// table's name and the columns on either side: first the keys those tables hold, then
+// the keys that point to them.
 func eachLink(refs []tableRef, tables []*dbTable, visit func(r tableRef, from *dbTable, schema, base string, toColumns, fromColumns []string)) {
 	for _, pointing := range []bool{true, false} {
 		for _, r := range refs {
@@ -476,7 +476,7 @@ func eachLink(refs []tableRef, tables []*dbTable, visit func(r tableRef, from *d
 			if from == nil {
 				continue
 			}
-			for _, k := range from.links(tables) {
+			for _, k := range from.foreignKeys {
 				switch {
 				case pointing && strings.EqualFold(k.schema, from.schema) && strings.EqualFold(k.table, from.base):
 					visit(r, from, k.refSchema, k.refTable, k.refColumns, k.columns)
@@ -850,10 +850,9 @@ func (m *model) applyColumns(msg columnsMsg) {
 	}
 }
 
-// foreignKeysMsg carries foreign keys read for completion, and the columns whose
-// names point to a table.
+// foreignKeysMsg carries foreign keys read for completion.
 type foreignKeysMsg struct {
-	keys, guessed map[*dbTable][]foreignKey
+	keys map[*dbTable][]foreignKey
 }
 
 // fetchForCompletion reads what completion lacks about the tables the statement names.
@@ -872,37 +871,27 @@ func (m *model) fetchForeignKeys() tea.Cmd {
 	type target struct {
 		table               *dbTable
 		query, schema, base string
-		guessQuery          string
-		guessArgs           []any
 	}
 	targets := make([]target, len(need))
 	for i, t := range need {
 		t.keysAsked = true
-		targets[i] = target{table: t, query: t.d.foreignKeysSQL(), schema: t.schema, base: t.base}
-		targets[i].guessQuery, targets[i].guessArgs = t.guessedKeysQuery()
+		targets[i] = target{t, t.d.foreignKeysSQL(), t.schema, t.base}
 	}
 	db, parent := m.db, m.asideCtx
 	return m.spawn(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
-		read := func(query string, args ...any) ([][]string, bool) {
-			rows, err := db.QueryAside(ctx, query, args...)
-			if err != nil {
-				return nil, false
-			}
-			_, data, _, err := readRows(rows, 0, nil)
-			return data, err == nil
-		}
-		msg := foreignKeysMsg{map[*dbTable][]foreignKey{}, map[*dbTable][]foreignKey{}}
+		found := map[*dbTable][]foreignKey{}
 		for _, t := range targets {
-			if data, ok := read(t.query, t.schema, t.base, t.schema, t.base); ok {
-				msg.keys[t.table] = foreignKeysFrom(data)
+			rows, err := db.QueryAside(ctx, t.query, t.schema, t.base, t.schema, t.base)
+			if err != nil {
+				continue
 			}
-			if data, ok := read(t.guessQuery, t.guessArgs...); ok {
-				msg.guessed[t.table] = guessedKeysFrom(t.schema, t.base, data)
+			if _, data, _, err := readRows(rows, 0, nil); err == nil {
+				found[t.table] = foreignKeysFrom(data)
 			}
 		}
-		return msg
+		return foreignKeysMsg{found}
 	})
 }
 
@@ -912,10 +901,7 @@ func (m *model) applyForeignKeys(msg foreignKeysMsg) {
 	for t, keys := range msg.keys {
 		t.foreignKeys = keys
 	}
-	for t, keys := range msg.guessed {
-		t.guessedKeys = keys
-	}
-	if len(msg.keys) > 0 || len(msg.guessed) > 0 {
+	if len(msg.keys) > 0 {
 		m.suggIdx = 0
 	}
 }

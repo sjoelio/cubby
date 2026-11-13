@@ -1003,7 +1003,7 @@ func TestForeignKeysAreAskedForOnce(t *testing.T) {
 	rows := [][]string{
 		{"fk", "public", "users", "organisation_id", "public", "organisations", "id"},
 	}
-	m.Update(foreignKeysMsg{keys: map[*dbTable][]foreignKey{users: foreignKeysFrom(rows)}})
+	m.Update(foreignKeysMsg{map[*dbTable][]foreignKey{users: foreignKeysFrom(rows)}})
 	if items := offered(m); len(items) == 0 || items[0] != "organisations ON organisations.id = users.organisation_id" {
 		t.Fatalf("after keys arrive: %v", items)
 	}

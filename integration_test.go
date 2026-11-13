@@ -459,31 +459,6 @@ func TestServers(t *testing.T) {
 				}
 			})
 
-			t.Run("a join follows a column named after a table, with no key declared", func(t *testing.T) {
-				mustRun(t, m, "DROP TABLE IF EXISTS dbtui_visits",
-					"CREATE TABLE dbtui_visits (id INT PRIMARY KEY, dbtui_user_id INT)")
-				defer mustRun(t, m, "DROP TABLE dbtui_visits")
-				m := connected(t, c)
-				press(m, "/")
-				for typed, want := range map[string]string{
-					"select * from dbtui_users u join dbtui_vis": "select * from dbtui_users u join dbtui_visits on dbtui_visits.dbtui_user_id = u.id",
-					"select * from dbtui_visits v join dbtui_us": "select * from dbtui_visits v join dbtui_users on dbtui_users.id = v.dbtui_user_id",
-				} {
-					m.query.SetValue("")
-					press(m, typed)
-					press(m, "tab")
-					if got := m.query.Value(); got != want {
-						t.Fatalf("%q gave %q", typed, got)
-					}
-					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-					_, err := queryAll(ctx, m.db, want)
-					cancel()
-					if err != nil {
-						t.Fatalf("%s: %v", want, err)
-					}
-				}
-			})
-
 			t.Run("a column read does not wait for a running statement", func(t *testing.T) {
 				// A session of its own: cancelling the statement can end its session.
 				db, err := openConnection(c)
