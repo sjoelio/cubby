@@ -63,35 +63,88 @@ func (m *model) followKey() tea.Cmd {
 		}
 		return nil
 	}
-	ref := m.tables[target]
-	if !ref.loaded && m.running {
+	from := m.here()
+	return m.loadThen(target, func(m *model) tea.Cmd { return m.landOnRow(target, k, values, from) })
+}
+
+// loadThen calls then once table i is read, reading it first if it is not yet.
+func (m *model) loadThen(i int, then func(*model) tea.Cmd) tea.Cmd {
+	t := m.tables[i]
+	if t.loaded {
+		return then(m)
+	}
+	if m.running {
 		m.flash, m.failed = "A query is running: wait or press esc to cancel it", true
 		return nil
 	}
-	if ref.loaded {
-		return m.landOnRow(target, k, values)
-	}
 	db := m.db
-	return m.begin("Loading "+ref.name, 30*time.Second, func(ctx context.Context) func(*model) tea.Cmd {
-		fresh, err := loadTable(ctx, db, ref)
+	return m.begin("Loading "+t.name, 30*time.Second, func(ctx context.Context) func(*model) tea.Cmd {
+		fresh, err := loadTable(ctx, db, t)
 		return func(m *model) tea.Cmd {
 			if err != nil {
-				ref.loadErr = oneLine(err)
-				m.flash, m.failed = "Could not read "+ref.name+": "+ref.loadErr, true
+				t.loadErr = oneLine(err)
+				m.flash, m.failed = "Could not read "+t.name+": "+t.loadErr, true
 				return nil
 			}
-			*ref = *fresh
-			if target >= len(m.tables) || m.tables[target] != ref {
+			*t = *fresh
+			if i >= len(m.tables) || m.tables[i] != t {
 				return nil
 			}
-			return m.landOnRow(target, k, values)
+			return then(m)
 		}
 	})
 }
 
+// jumpPos is a place in the Data tab that b returns to. The table is named rather than
+// held, because a reload replaces every table, and the row is found again by its
+// primary key when it has one, because a reload can move it.
+type jumpPos struct {
+	schema, base string
+	row, col     int
+	pk           string // the row's saved primary key, if it has one
+	hasPK        bool
+}
+
+// here is where the Data tab's cursor is.
+func (m *model) here() jumpPos {
+	t := m.table()
+	p := jumpPos{schema: t.schema, base: t.base, row: m.rowCursor, col: m.colCursor}
+	if t.pk >= 0 && m.rowCursor < len(t.rows) && !t.rows[m.rowCursor].isNew() {
+		p.pk, p.hasPK = t.rows[m.rowCursor].orig[t.pk], true
+	}
+	return p
+}
+
+// jumpBack returns to where the last followed key was, reading its table again if a
+// reload left it unread.
+func (m *model) jumpBack() tea.Cmd {
+	if len(m.jumps) == 0 {
+		m.flash = "Nothing to go back to: o follows a foreign key"
+		return nil
+	}
+	p := m.jumps[len(m.jumps)-1]
+	i := slices.IndexFunc(m.tables, func(t *dbTable) bool { return t.schema == p.schema && t.base == p.base })
+	if i < 0 {
+		m.jumps = m.jumps[:len(m.jumps)-1]
+		m.flash, m.failed = cleanCell(p.base)+" is no longer listed", true
+		return nil
+	}
+	return m.loadThen(i, func(m *model) tea.Cmd {
+		m.jumps = m.jumps[:len(m.jumps)-1]
+		t, at := m.tables[i], p.row
+		if p.hasPK {
+			if j := slices.IndexFunc(t.rows, func(r row) bool { return !r.isNew() && r.orig[t.pk] == p.pk }); j >= 0 {
+				at = j
+			}
+		}
+		m.showRow(i, at, p.col)
+		return nil
+	})
+}
+
 // landOnRow shows the row of table i whose key columns hold values, and reads it when
-// the table holds more rows than were loaded.
-func (m *model) landOnRow(i int, k foreignKey, values []string) tea.Cmd {
+// the table holds more rows than were loaded. b then returns to from.
+func (m *model) landOnRow(i int, k foreignKey, values []string, from jumpPos) tea.Cmd {
 	ref := m.tables[i]
 	cols := make([]int, len(k.refColumns))
 	for j, c := range k.refColumns {
@@ -109,12 +162,12 @@ func (m *model) landOnRow(i int, k foreignKey, values []string) tea.Cmd {
 		return true
 	})
 	if at >= 0 {
-		m.showRow(i, at, cols[0])
+		m.jumpTo(i, at, cols[0], from)
 		return nil
 	}
 	where := describeMatch(k.refColumns, values)
 	if !ref.capped {
-		m.showRow(i, 0, cols[0])
+		m.jumpTo(i, 0, cols[0], from)
 		m.flash, m.failed = "No row in "+ref.name+" has "+where, true
 		return nil
 	}
@@ -134,12 +187,12 @@ func (m *model) landOnRow(i int, k foreignKey, values []string) tea.Cmd {
 			case err != nil:
 				m.flash, m.failed = "Could not read "+ref.name+": "+oneLine(err), true
 			case found == nil:
-				m.showRow(i, 0, cols[0])
+				m.jumpTo(i, 0, cols[0], from)
 				m.flash, m.failed = "No row in "+ref.name+" has "+where, true
 			default:
 				// Past the loaded rows, so it goes last, where reloading drops it again.
 				ref.rows = append(ref.rows, row{cells: found, orig: slices.Clone(found)})
-				m.showRow(i, len(ref.rows)-1, cols[0])
+				m.jumpTo(i, len(ref.rows)-1, cols[0], from)
 				m.flash = fmt.Sprintf("Read the row with %s: it is past the first %d rows, so it is shown last", where, maxRows)
 			}
 			return nil
@@ -178,6 +231,12 @@ func describeMatch(columns, values []string) string {
 		parts[i] = cleanCell(c) + " = " + cleanCell(sqlValue(values[i]))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// jumpTo shows a row as showRow does, and remembers from for b.
+func (m *model) jumpTo(i, rowIdx, col int, from jumpPos) {
+	m.jumps = append(m.jumps, from)
+	m.showRow(i, rowIdx, col)
 }
 
 // showRow opens table i on the Data tab with the cursor on a row and column, and puts the

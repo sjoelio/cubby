@@ -378,6 +378,8 @@ type model struct {
 	clipboard  func(string) error
 	viewing    *cellView // what the cell viewer shows, while it is open
 
+	jumps []jumpPos // where each followed foreign key was, the last one last
+
 	busy       string // the background operation in progress, if any
 	busyCancel context.CancelFunc
 	spawn      func(func() tea.Msg) tea.Cmd // how background work is started
@@ -513,6 +515,7 @@ func (m *model) connect(i int) tea.Cmd {
 			if i != m.activeConn {
 				m.activeConn = i
 				m.clearResults()
+				m.jumps = nil
 			}
 			m.db = db
 			m.setCatalog(cat)
@@ -538,7 +541,7 @@ func (m *model) clearResults() {
 
 // leaveConnection returns the model to no active connection, as the app starts.
 func (m *model) leaveConnection() {
-	m.activeConn, m.db = -1, nil
+	m.activeConn, m.db, m.jumps = -1, nil, nil
 	m.setCatalog(catalog{})
 	m.clearResults()
 	m.setTab(0)
@@ -1372,6 +1375,8 @@ func (m *model) updateGrid(key string) (tea.Model, tea.Cmd) {
 		m.startCellView()
 	case "o":
 		return m, m.followKey()
+	case "b":
+		return m, m.jumpBack()
 	}
 	m.clamp()
 	return m, nil
@@ -2463,6 +2468,9 @@ func (m *model) viewStatus() string {
 			key("space", "mark"), key("a", "all"), key("y", "copy"), key("v", "view"), key("[ ]", "tabs"), key("/", "sql"), key("tab", "sidebar"), key("q", "quit")}
 		if m.showsResultRow() {
 			hints = append([]string{key("< >", "result")}, hints...)
+		}
+		if len(m.jumps) > 0 {
+			hints = append([]string{key("b", "back")}, hints...)
 		}
 		if k, ok := m.cursorKey(); ok {
 			hints = append([]string{key("o", "go to "+cleanCell(k.refTable))}, hints...)
