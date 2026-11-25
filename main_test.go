@@ -955,3 +955,39 @@ func TestSidebarUsesFreedRowsWithoutOverflow(t *testing.T) {
 		t.Fatalf("freed rows unused:\n%s", m.viewSidebar())
 	}
 }
+
+func TestColumnsUseTheRoomTheScreenHas(t *testing.T) {
+	long := "a description that is longer than twenty-six characters"
+	g := grid{headers: []string{"id", "text"}, rows: [][]string{{"1", long}}}
+
+	// Room for everything: nothing is cut.
+	if got := columnWidths(g, 100); got[0] != 2 || got[1] != len(long) {
+		t.Fatalf("wide screen: widths=%v", got)
+	}
+	// Some room: the cut column takes all of it.
+	inner := markerWidth + 2 + sepWidth + 40 + sepWidth
+	if got := columnWidths(g, inner); got[1] != 40 {
+		t.Fatalf("narrow screen: widths=%v", got)
+	}
+	// Too many columns to fit: each is cut to narrowCell, as before.
+	var many grid
+	for c := 0; c < 10; c++ {
+		many.headers = append(many.headers, fmt.Sprint("c", c))
+	}
+	many.rows = [][]string{make([]string, 10)}
+	for c := range many.rows[0] {
+		many.rows[0][c] = long
+	}
+	for c, w := range columnWidths(many, 100) {
+		if w != narrowCell {
+			t.Fatalf("many columns: column %d is %d wide", c, w)
+		}
+	}
+
+	// The grid shows the whole value.
+	m := offline(t, 160, 30)
+	m.tables[2].rows[0].cells[1] = long
+	if v := m.View(); !strings.Contains(v, long) {
+		t.Fatalf("value cut on a wide screen:\n%s", v)
+	}
+}
