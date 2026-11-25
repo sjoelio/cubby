@@ -2356,6 +2356,57 @@ func cellStyle(v string) lipgloss.Style {
 	return fg
 }
 
+const (
+	markerWidth = 3 // a row's mark, then its pending state
+	sepWidth    = 3 // " │ " between columns
+	// narrowCell is the width a column is cut to when the columns do not all fit.
+	narrowCell = 26
+)
+
+// columnWidths lays out the grid's columns in inner columns of screen. A column
+// is as wide as its longest value when all of them fit. Otherwise each is cut to
+// narrowCell, and the room that leaves is shared out among the cut columns, so
+// that a value is cut only when the screen is too narrow for it.
+func columnWidths(g grid, inner int) []int {
+	// No column is wider than the screen, so that the grid can scroll to each one.
+	widest := max(inner-markerWidth-sepWidth, 1)
+	full := make([]int, len(g.headers))
+	widths := make([]int, len(g.headers))
+	room := inner - markerWidth
+	for c, h := range g.headers {
+		head := lipgloss.Width(cellText(h))
+		full[c], widths[c] = head, head
+		for _, r := range g.rows {
+			v := lipgloss.Width(cellText(r[c]))
+			full[c] = max(full[c], v)
+			widths[c] = max(widths[c], min(v, narrowCell))
+		}
+		full[c] = min(full[c], widest)
+		widths[c] = min(widths[c], full[c])
+		room -= widths[c] + sepWidth
+	}
+	// Share the room evenly among the columns still cut, one column at a time
+	// so that it is never left over.
+	for room > 0 {
+		var cut []int
+		for c := range widths {
+			if widths[c] < full[c] {
+				cut = append(cut, c)
+			}
+		}
+		if len(cut) == 0 {
+			break
+		}
+		share := max(room/len(cut), 1)
+		for _, c := range cut {
+			add := min(share, full[c]-widths[c], room)
+			widths[c] += add
+			room -= add
+		}
+	}
+	return widths
+}
+
 func (m *model) viewGrid() string {
 	width := m.w - sidebarWidth
 	inner := width - 2
@@ -2364,16 +2415,9 @@ func (m *model) viewGrid() string {
 	isData := m.tab == 0
 	active := m.focus == focusGrid
 
-	widths := make([]int, len(g.headers))
-	for c, h := range g.headers {
-		widths[c] = lipgloss.Width(cellText(h))
-		for _, r := range g.rows {
-			widths[c] = max(widths[c], min(lipgloss.Width(cellText(r[c])), 26))
-		}
-	}
+	widths := columnWidths(g, inner)
 
 	// Scroll horizontally until the cursor column fits.
-	const markerWidth, sepWidth = 3, 3 // the marker is a row's mark, then its pending state
 	firstCol := 0
 	for firstCol < m.colCursor {
 		used := markerWidth
