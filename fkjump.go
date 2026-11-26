@@ -10,20 +10,39 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// cursorKey is the foreign key from the table that the Data tab's cursor column is part
-// of, if any. A column in several keys takes the first.
+// cursorKey is the foreign key from the table that the cursor column is part of, if
+// any: on the Data tab, or on a result whose table is read. A column in several keys
+// takes the first.
 func (m *model) cursorKey() (foreignKey, bool) {
+	if m.tab == resultsTab {
+		if src := m.knownSource(); src != nil {
+			return src.key(m.colCursor)
+		}
+		return foreignKey{}, false
+	}
 	t := m.table()
 	if m.tab != 0 || m.colCursor >= len(t.columns) {
 		return foreignKey{}, false
 	}
-	col := t.columns[m.colCursor]
+	return keyOf(t, m.colCursor)
+}
+
+// keyOf is the first foreign key from t that column c of t is part of.
+func keyOf(t *dbTable, c int) (foreignKey, bool) {
 	for _, k := range t.foreignKeys {
-		if k.schema == t.schema && k.table == t.base && slices.Contains(k.columns, col) {
+		if k.schema == t.schema && k.table == t.base && slices.Contains(k.columns, t.columns[c]) {
 			return k, true
 		}
 	}
 	return foreignKey{}, false
+}
+
+// key is the foreign key that result column c shows a column of.
+func (src *resultSource) key(c int) (foreignKey, bool) {
+	if c >= len(src.cols) || src.cols[c] < 0 {
+		return foreignKey{}, false
+	}
+	return keyOf(src.table, src.cols[c])
 }
 
 // refTable is the listed table that a key references, or nil.
@@ -35,6 +54,23 @@ func (m *model) refTable(k foreignKey) int {
 // The referenced table is read first if it is not yet, and the row is read on its own
 // if it is not among the rows loaded.
 func (m *model) followKey() tea.Cmd {
+	if m.tab == resultsTab {
+		return m.withSource(func(m *model, src *resultSource) tea.Cmd {
+			k, ok := src.key(m.colCursor)
+			if !ok {
+				m.flash = "Not a foreign key: move to a column read as it is from a table, that references another table"
+				return nil
+			}
+			cells := m.resultGrid.rows[m.rowCursor]
+			return m.follow(k, func(col string) (string, bool) {
+				i := slices.IndexFunc(src.cols, func(tc int) bool { return tc >= 0 && src.table.columns[tc] == col })
+				if i < 0 {
+					return "", false
+				}
+				return cells[i], true
+			})
+		})
+	}
 	k, ok := m.cursorKey()
 	if !ok {
 		m.flash = "Not a foreign key: move to a column that references another table"
@@ -45,9 +81,20 @@ func (m *model) followKey() tea.Cmd {
 		return nil
 	}
 	cells := t.rows[m.rowCursor].cells
+	return m.follow(k, func(col string) (string, bool) { return cells[slices.Index(t.columns, col)], true })
+}
+
+// follow jumps to the row that key k references, from the row whose column values
+// value reads. A key column that value lacks stops it.
+func (m *model) follow(k foreignKey, value func(col string) (string, bool)) tea.Cmd {
 	values := make([]string, len(k.columns))
 	for i, c := range k.columns {
-		values[i] = cells[slices.Index(t.columns, c)]
+		v, ok := value(c)
+		if !ok {
+			m.flash = "Add " + cleanCell(c) + " to the query's columns to follow this key"
+			return nil
+		}
+		values[i] = v
 		if values[i] == "NULL" {
 			m.flash = cleanCell(c) + " is NULL: it references no row"
 			return nil
@@ -103,10 +150,15 @@ type jumpPos struct {
 	row, col     int
 	pk           string // the row's saved primary key, if it has one
 	hasPK        bool
+	result       int // one more than the result tab it is on, or 0 for the Data tab
+	run          int // the querySeq of that result
 }
 
-// here is where the Data tab's cursor is.
+// here is where the cursor is.
 func (m *model) here() jumpPos {
+	if m.tab == resultsTab {
+		return jumpPos{row: m.rowCursor, col: m.colCursor, result: m.resultIdx + 1, run: m.querySeq}
+	}
 	t := m.table()
 	p := jumpPos{schema: t.schema, base: t.base, row: m.rowCursor, col: m.colCursor}
 	if t.pk >= 0 && m.rowCursor < len(t.rows) && !t.rows[m.rowCursor].isNew() {
@@ -123,6 +175,18 @@ func (m *model) jumpBack() tea.Cmd {
 		return nil
 	}
 	p := m.jumps[len(m.jumps)-1]
+	if p.result > 0 {
+		m.jumps = m.jumps[:len(m.jumps)-1]
+		if p.run != m.querySeq || p.result > len(m.results) {
+			m.flash, m.failed = "Those results are gone: a later query replaced them", true
+			return nil
+		}
+		m.goToTab(resultsTab + p.result - 1)
+		m.focus = focusGrid
+		m.rowCursor, m.colCursor = p.row, p.col
+		m.clamp()
+		return nil
+	}
 	i := slices.IndexFunc(m.tables, func(t *dbTable) bool { return t.schema == p.schema && t.base == p.base })
 	if i < 0 {
 		m.jumps = m.jumps[:len(m.jumps)-1]

@@ -111,6 +111,10 @@ func TestServerTextCannotReachTheTerminal(t *testing.T) {
 	if s := m.viewGrid(); strings.Contains(s, "x\x1b[31m") {
 		t.Fatalf("primary key reached the terminal: %q", s)
 	}
+	press(m, "ctrl+s")
+	if m.screen != screenSave {
+		t.Fatalf("save did not open: %s", m.flash)
+	}
 	if s := m.viewSave(); strings.Contains(s, "x\x1b[31m") {
 		t.Fatalf("preview reached the terminal: %q", s)
 	}

@@ -91,6 +91,7 @@ type queryResult struct {
 	elapsed   time.Duration
 	err       error
 	sql       string   // the statement's one-line label
+	text      string   // the statement as run
 	types     []string // each column's type, or nil when unknown
 	skipped   bool     // an earlier statement failed, so this one did not run
 }
@@ -109,11 +110,11 @@ func executeScript(ctx context.Context, db *session, d dialect, stmts []statemen
 	stopped := false
 	for i, s := range stmts {
 		if stopped {
-			out[i] = queryResult{sql: s.label, skipped: true}
+			out[i] = queryResult{sql: s.label, text: s.text, skipped: true}
 			continue
 		}
 		out[i] = execute(ctx, db, d, s.text, !d.isReadOnly(s.text))
-		out[i].sql = s.label
+		out[i].sql, out[i].text = s.label, s.text
 		stopped = out[i].err != nil
 	}
 	return out
