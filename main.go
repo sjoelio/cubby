@@ -106,6 +106,9 @@ type scriptResult struct {
 	failed bool
 	short  string // a few words for the row that lists the results
 	sql    string
+	text   string     // the statement as run
+	orig   [][]string // the rows as read, once one is edited: see setCell
+	undo   []rowUndo
 }
 
 type dbTable struct {
@@ -246,26 +249,36 @@ func (t *dbTable) pending() []change {
 				preview: fmt.Sprintf("DELETE FROM %s WHERE %s = %s;", t.name, t.columns[t.pk], sqlValue(pk)),
 			})
 		case r.isEdited():
-			var sets, previews []string
-			var args []any
+			var cols []int
+			var values []string
 			for i, c := range r.cells {
 				if c != r.orig[i] {
-					sets = append(sets, t.d.quote(t.columns[i])+" = "+t.d.placeholder(len(args)+1))
-					previews = append(previews, t.columns[i]+" = "+sqlValue(c))
-					args = append(args, sqlArg(c))
+					cols, values = append(cols, i), append(values, c)
 				}
 			}
-			pk := r.orig[t.pk]
-			out = append(out, change{
-				sql: fmt.Sprintf("UPDATE %s SET %s WHERE %s = %s", table,
-					strings.Join(sets, ", "), t.d.quote(t.columns[t.pk]), t.d.placeholder(len(args)+1)),
-				args: append(args, pk),
-				preview: fmt.Sprintf("UPDATE %s SET %s WHERE %s = %s;", t.name,
-					strings.Join(previews, ", "), t.columns[t.pk], sqlValue(pk)),
-			})
+			out = append(out, t.updateRow(cols, values, r.orig[t.pk]))
 		}
 	}
 	return out
+}
+
+// updateRow is the change that sets columns cols to values in the row whose primary
+// key is pk.
+func (t *dbTable) updateRow(cols []int, values []string, pk string) change {
+	var sets, previews []string
+	var args []any
+	for i, c := range cols {
+		sets = append(sets, t.d.quote(t.columns[c])+" = "+t.d.placeholder(len(args)+1))
+		previews = append(previews, t.columns[c]+" = "+sqlValue(values[i]))
+		args = append(args, sqlArg(values[i]))
+	}
+	return change{
+		sql: fmt.Sprintf("UPDATE %s SET %s WHERE %s = %s", t.ident(),
+			strings.Join(sets, ", "), t.d.quote(t.columns[t.pk]), t.d.placeholder(len(args)+1)),
+		args: append(args, pk),
+		preview: fmt.Sprintf("UPDATE %s SET %s WHERE %s = %s;", t.name,
+			strings.Join(previews, ", "), t.columns[t.pk], sqlValue(pk)),
+	}
 }
 
 func (t *dbTable) pendingSQL() []string {
@@ -401,6 +414,8 @@ type model struct {
 	copyFormat copyFormat // the last format used, which the modal selects first
 	clipboard  func(string) error
 	viewing    *cellView // what the cell viewer shows, while it is open
+
+	saving *saveJob // what the save modal commits, while it is open
 
 	jumps []jumpPos // where each followed foreign key was, the last one last
 
@@ -761,7 +776,7 @@ func (m *model) hasPending() bool {
 			return true
 		}
 	}
-	return false
+	return m.resultPending()
 }
 
 var (
@@ -971,23 +986,15 @@ func (m *model) updateMain(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.setTab(int(key[0] - '1'))
 		return m, nil
 	case "ctrl+s":
-		if len(m.table().pending()) == 0 {
-			m.flash = "Nothing to save"
-			return m, nil
-		}
-		if m.running {
-			m.flash, m.failed = "A query is running: wait or press esc to cancel it", true
-			return m, nil
-		}
-		// Saving commits, which would also commit what the user left open.
-		if m.db != nil && m.db.inTransaction() {
-			m.flash, m.failed = "A transaction is open: run COMMIT or ROLLBACK before saving grid changes", true
-			return m, nil
-		}
-		m.screen = screenSave
-		return m, nil
+		return m, m.startSave()
 	case "u":
-		if m.table().undoLast() {
+		undone := false
+		if r := m.shownResult(); r != nil {
+			undone = r.undoLast()
+		} else if m.tab != resultsTab {
+			undone = m.table().undoLast()
+		}
+		if undone {
 			m.clamp()
 			m.flash = "Undid last change"
 		} else {
@@ -1421,6 +1428,16 @@ func (m *model) updateGrid(key string) (tea.Model, tea.Cmd) {
 	case "G":
 		m.rowCursor = len(g.rows) - 1
 	case "e", "enter":
+		if m.tab == resultsTab {
+			if m.running {
+				m.flash, m.failed = "A query is running: wait or press esc to cancel it", true
+				return m, nil
+			}
+			if len(g.rows) == 0 || m.refuseReadOnly() {
+				return m, nil
+			}
+			return m, m.withSource((*model).editResultCell)
+		}
 		if !m.canEdit() {
 			return m, nil
 		}
@@ -1436,6 +1453,13 @@ func (m *model) updateGrid(key string) (tea.Model, tea.Cmd) {
 		m.cellStart = m.cell.Value()
 		m.cell.CursorEnd()
 		return m, m.cell.Focus()
+	case "n", "d", "x":
+		if m.tab == resultsTab && len(g.headers) > 0 {
+			m.flash = "Rows of a result can be edited, not added or deleted: do that on the Data tab"
+			return m, nil
+		}
+	}
+	switch key {
 	case "n":
 		if !m.canEdit() {
 			return m, nil
@@ -1532,12 +1556,18 @@ func (m *model) updateCell(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cell.Blur()
 		return m, nil
 	case "enter":
-		t := m.table()
 		// The input flattens line breaks, so compare with what it showed: pressing
 		// enter without typing must not rewrite the stored text.
 		if v := m.cell.Value(); v != m.cellStart {
-			t.snapshot()
-			t.rows[m.rowCursor].cells[m.colCursor] = v
+			if r := m.shownResult(); r != nil {
+				if src := m.knownSource(); src != nil {
+					r.setCell(src, m.rowCursor, m.colCursor, v)
+				}
+			} else {
+				t := m.table()
+				t.snapshot()
+				t.rows[m.rowCursor].cells[m.colCursor] = v
+			}
 		}
 		m.editing = false
 		m.cell.Blur()
@@ -1622,6 +1652,10 @@ func (m *model) submitQuery() tea.Cmd {
 	case m.running:
 		m.flash, m.failed = "A query is already running", true
 		return nil
+	case m.resultPending():
+		// The run replaces the results, and the edits with them.
+		m.flash, m.failed = "Save or undo the edited result rows before running another query", true
+		return nil
 	case !slices.ContainsFunc(stmts, func(s statement) bool { return !m.dialect().isReadOnly(s.text) }):
 		return m.startQuery(text)
 	case m.refuseReadOnly():
@@ -1695,7 +1729,7 @@ func (m *model) finishQuery(msg queryDoneMsg) tea.Cmd {
 
 // describeResult turns what a statement returned into what the UI shows.
 func (m *model) describeResult(r queryResult) scriptResult {
-	out := scriptResult{grid: grid{headers: r.headers, rows: r.rows, capped: r.truncated, types: r.types}, failed: r.err != nil, sql: r.sql}
+	out := scriptResult{grid: grid{headers: r.headers, rows: r.rows, capped: r.truncated, types: r.types}, failed: r.err != nil, sql: r.sql, text: r.text}
 	// Postgres allows SELECT FROM t, which has rows without columns: there is nothing to draw.
 	if len(r.headers) == 0 {
 		out.grid.rows = nil
@@ -1789,33 +1823,10 @@ func (m *model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *model) updateSave(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
-		m.screen = screenMain
+		m.screen, m.saving = screenMain, nil
 	case "enter":
-		t, db := m.table(), m.db
-		changes := t.pending()
 		m.screen = screenMain
-		return m, m.begin("Saving", 60*time.Second, func(ctx context.Context) func(*model) tea.Cmd {
-			if err := applyChanges(ctx, db, changes); err != nil {
-				return func(m *model) tea.Cmd {
-					m.flash, m.failed = "Nothing saved: "+oneLine(err), true
-					return nil
-				}
-			}
-			fresh, err := loadTable(ctx, db, t)
-			return func(m *model) tea.Cmd {
-				if err != nil {
-					// The stored rows no longer match what is pending, so drop the edits.
-					t.loaded, t.rows, t.undo = false, nil, nil
-					m.clamp()
-					m.flash, m.failed = "Saved, but could not reload: "+oneLine(err), true
-					return nil
-				}
-				*t = *fresh
-				m.clamp()
-				m.flash = fmt.Sprintf("Saved %d change(s)", len(changes))
-				return nil
-			}
-		})
+		return m, m.commitSave()
 	}
 	return m, nil
 }
@@ -2480,6 +2491,9 @@ func (m *model) viewGrid() string {
 		footer = ""
 	case m.tab == resultsTab:
 		footer = m.resultMsg
+		if src := m.knownSource(); src != nil && src.pk >= 0 && src.table.pk >= 0 {
+			footer += "  ·  rows of " + src.table.name
+		}
 	case isData && t.pk < 0:
 		footer += "  ·  read-only: no single-column primary key"
 	case isData:
@@ -2508,8 +2522,10 @@ func (m *model) viewRow(g grid, ri, firstCol, lastCol int, widths []int, isData,
 	var state lipgloss.Style
 	hasState := false
 	var r row
+	var orig []string // what the row held when read, to show what changed
 	if isData {
 		r = m.table().rows[ri]
+		orig = r.orig
 		switch {
 		case r.isNew():
 			marker, hasState = "+ ", true
@@ -2527,6 +2543,12 @@ func (m *model) viewRow(g grid, ri, firstCol, lastCol int, widths []int, isData,
 		} else if r.deleted {
 			markerStyle = markerStyle.Foreground(cPink)
 		}
+	} else if res := m.shownResult(); res != nil && ri < len(res.orig) {
+		orig = res.orig[ri]
+		if !slices.Equal(orig, g.rows[ri]) {
+			marker, state = "~ ", lipgloss.NewStyle().Foreground(cAmber)
+		}
+		markerStyle = lipgloss.NewStyle().Foreground(cAmber).Bold(true)
 	}
 	isCursorRow := active && ri == m.rowCursor
 	marked := m.isMarked(ri)
@@ -2551,7 +2573,7 @@ func (m *model) viewRow(g grid, ri, firstCol, lastCol int, widths []int, isData,
 		switch {
 		case hasState:
 			style = state
-		case isData && !r.isNew() && !r.deleted && r.orig[c] != v:
+		case orig != nil && !r.deleted && orig[c] != v:
 			style = state.Bold(true)
 		}
 		text := fit(cellText(v), widths[c])
@@ -2591,6 +2613,12 @@ func (m *model) viewStatus() string {
 		return lipgloss.NewStyle().Foreground(cCyan).Bold(true).Render(k) + muted.Render(" "+label)
 	}
 	edits, inserts, deletes := m.table().counts()
+	if m.tab == resultsTab {
+		edits, inserts, deletes = 0, 0, 0
+		if r := m.shownResult(); r != nil {
+			edits = r.editedRows()
+		}
+	}
 	left := muted.Render(" no pending changes")
 	if total := edits + inserts + deletes; total > 0 {
 		left = " " + lipgloss.NewStyle().Foreground(cInk).Background(cAmber).Bold(true).
@@ -2649,6 +2677,9 @@ func (m *model) viewStatus() string {
 	default:
 		hints = []string{key("e", "edit"), key("n", "new"), key("d", "duplicate"), key("x", "delete"), key("u", "undo"), key("^S", "save"),
 			key("space", "mark"), key("a", "all"), key("y", "copy"), key("v", "view"), key("[ ]", "tabs"), key("/", "sql"), key("tab", "sidebar"), key("q", "quit")}
+		if m.tab == resultsTab {
+			hints = slices.Delete(hints, 1, 4)
+		}
 		if len(m.jumps) > 0 {
 			hints = append([]string{key("O", "back")}, hints...)
 		}
@@ -2688,10 +2719,13 @@ func highlightSQL(s string) string {
 }
 
 func (m *model) viewSave() string {
-	stmts := m.table().pendingSQL()
+	var stmts []string
+	for _, c := range m.saving.changes {
+		stmts = append(stmts, c.preview)
+	}
 	limit := max(m.h-10, 1)
 	width := max(m.w-10, 20)
-	lines := []string{bold.Render(fmt.Sprintf("Save %d change(s) to %s?", len(stmts), m.table().name)), ""}
+	lines := []string{bold.Render(fmt.Sprintf("Save %d change(s) to %s?", len(stmts), m.saving.table.name)), ""}
 	for i, s := range stmts {
 		if i == limit {
 			lines = append(lines, muted.Render(fmt.Sprintf("… and %d more", len(stmts)-limit)))

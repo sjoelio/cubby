@@ -290,6 +290,38 @@ func TestServers(t *testing.T) {
 				}
 			})
 
+			t.Run("a result's rows are saved to their table and lead to its keys", func(t *testing.T) {
+				mustRun(t, m, "DROP TABLE IF EXISTS dbtui_rlines", "DROP TABLE IF EXISTS dbtui_rhead",
+					"CREATE TABLE dbtui_rhead (id INT PRIMARY KEY, name VARCHAR(20))",
+					"CREATE TABLE dbtui_rlines (id INT PRIMARY KEY, head_id INT, price DECIMAL(10, 2), CONSTRAINT dbtui_rlines_fk FOREIGN KEY (head_id) REFERENCES dbtui_rhead (id))",
+					"INSERT INTO dbtui_rhead VALUES (1, 'one'), (2, 'two')",
+					"INSERT INTO dbtui_rlines VALUES (10, 1, 1.00), (20, 2, 2.00)",
+				)
+				defer mustRun(t, m, "DROP TABLE dbtui_rlines", "DROP TABLE dbtui_rhead")
+				mustRun(t, m, "SELECT id, price, price * 2 AS doubled, head_id FROM dbtui_rlines WHERE price > 0 ORDER BY id")
+				m.rowCursor, m.colCursor = 1, 1
+				press(m, "e", "ctrl+u", "7.5", "enter", "ctrl+s", "enter")
+				if m.failed || m.hasPending() {
+					t.Fatalf("save: %s", m.flash)
+				}
+				if got := scalar(t, m, "SELECT price FROM dbtui_rlines WHERE id = 20"); got != "7.50" {
+					t.Fatalf("stored %q", got)
+				}
+				// The row is read again, so it shows what the server stored.
+				if got := m.resultGrid.rows[1]; got[1] != "7.50" || got[0] != "20" {
+					t.Fatalf("result row %v", got)
+				}
+				m.colCursor = 3
+				press(m, "o")
+				if m.failed || m.tab != 0 || m.table().base != "dbtui_rhead" || m.table().rows[m.rowCursor].cells[1] != "two" {
+					t.Fatalf("on %s tab %d: %s", m.table().name, m.tab, m.flash)
+				}
+				press(m, "O")
+				if m.tab != resultsTab || m.rowCursor != 1 {
+					t.Fatalf("back on tab %d row %d: %s", m.tab, m.rowCursor, m.flash)
+				}
+			})
+
 			t.Run("edit types", func(t *testing.T) {
 				tb := openNamed(t, m, "dbtui_orders")
 				press(m, "l", "l", "e", "ctrl+u", "99.25", "enter", "ctrl+s", "enter")
