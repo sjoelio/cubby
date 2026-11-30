@@ -373,6 +373,8 @@ type model struct {
 	tables     []*dbTable
 	search     textinput.Model // filters the tables in the sidebar
 	sideCursor int
+	// sideFolded hides the rows under the active connection, without closing it.
+	sideFolded bool
 	tableIdx   int
 	tab        int
 	rowCursor  int
@@ -580,6 +582,7 @@ func (m *model) connect(i int) tea.Cmd {
 			m.setCatalog(cat)
 			m.setTab(0)
 			m.search.SetValue("")
+			m.sideFolded = false
 			m.selectConnRow(i)
 			m.flash, m.failed = fmt.Sprintf("Connected to %s: %d table(s)", c.name, len(cat.tables)), false
 			if cat.browsing && cat.schema == "" {
@@ -603,7 +606,7 @@ func (m *model) clearResults() {
 
 // leaveConnection returns the model to no active connection, as the app starts.
 func (m *model) leaveConnection() {
-	m.activeConn, m.db, m.jumps = -1, nil, nil
+	m.activeConn, m.db, m.jumps, m.sideFolded = -1, nil, nil, false
 	m.setCatalog(catalog{})
 	m.clearResults()
 	m.setTab(0)
@@ -813,7 +816,7 @@ func (m *model) sideItems() []sideItem {
 	var items []sideItem
 	for c := range m.conns {
 		items = append(items, sideItem{c, -1, -1})
-		if c != m.activeConn {
+		if c != m.activeConn || m.sideFolded {
 			continue
 		}
 		if !m.browsing {
@@ -1031,6 +1034,27 @@ func (m *model) updateSidebar(key string) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		if m.sideCursor < len(items)-1 {
 			m.sideCursor++
+		}
+	case "left", "h":
+		// Go up a level: from a table or a closed schema to the row it sits under, and
+		// close an open schema or the list under the active connection.
+		it := items[m.sideCursor]
+		switch {
+		case it.schema >= 0 && m.schemas[it.schema] == m.schema:
+			return m.updateSidebar("enter")
+		case !it.isConn():
+			for i := m.sideCursor - 1; i >= 0; i-- {
+				if items[i].isConn() || it.table >= 0 && items[i].schema >= 0 {
+					m.sideCursor = i
+					break
+				}
+			}
+		case it.conn == m.activeConn:
+			m.sideFolded = true
+		}
+	case "right", "l":
+		if it := items[m.sideCursor]; it.isConn() && it.conn == m.activeConn {
+			m.sideFolded = false
 		}
 	case "enter":
 		it := items[m.sideCursor]
@@ -1334,6 +1358,7 @@ func (m *model) startSearch() tea.Cmd {
 		return nil
 	}
 	m.focus = focusSearch
+	m.sideFolded = false
 	if items := m.sideItems(); m.sideCursor >= len(items) || items[m.sideCursor].table < 0 {
 		m.selectFirstTable()
 	}
@@ -2236,7 +2261,7 @@ func (m *model) viewSidebar() string {
 		case it.isConn():
 			c := m.conns[it.conn]
 			arrow := "▸ "
-			if it.conn == m.activeConn {
+			if it.conn == m.activeConn && !m.sideFolded {
 				arrow = "▾ "
 			}
 			dot := muted.Render("○")
