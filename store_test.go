@@ -36,7 +36,7 @@ func TestConnectionsPathIsInDotConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if path != "/home/me/.config/dbtui/connections.json" {
+	if path != "/home/me/.config/cubby/connections.json" {
 		t.Fatalf("path %q", path)
 	}
 }
@@ -381,5 +381,62 @@ func TestPlaintextPasswordsMoveIntoTheKeychain(t *testing.T) {
 	again.restoreConns(path)
 	if len(again.conns) != 1 || again.conns[0].password != "one" || again.flash != "Loaded saved connections: press enter to connect" {
 		t.Fatalf("conns %+v, flash %q", again.conns, again.flash)
+	}
+}
+
+func TestLegacyDirMovesOnce(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".config", "cubby", "connections.json")
+	if err := moveLegacyDir(path); err != nil {
+		t.Fatalf("nothing to move: %v", err)
+	}
+	old := filepath.Join(home, ".config", legacyName)
+	if err := os.MkdirAll(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "connections.json"), []byte("[]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveLegacyDir(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("not moved: %v", err)
+	}
+	if err := os.MkdirAll(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := moveLegacyDir(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); err != nil {
+		t.Fatalf("moved over an existing directory: %v", err)
+	}
+}
+
+func TestLegacyKeychainItemsMove(t *testing.T) {
+	emptyKeychain(t)
+	path := filepath.Join(t.TempDir(), "connections.json")
+	c := connection{name: "a", kind: "Postgres", host: "db", port: "5432", user: "me", password: "s3cret", database: "shop"}
+	if _, err := saveConnections(path, []connection{c}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// As dbtui left it: the item is under the old name only.
+	if err := keyring.Delete(keychainService, secretKey(c)); err != nil {
+		t.Fatal(err)
+	}
+	if err := keyring.Set(legacyName, secretKey(c), "s3cret"); err != nil {
+		t.Fatal(err)
+	}
+	m := newModel()
+	m.restoreConns(path)
+	if m.failed || len(m.conns) != 1 || m.conns[0] != c {
+		t.Fatalf("conns %+v, flash %q", m.conns, m.flash)
+	}
+	if p, err := keyring.Get(keychainService, secretKey(c)); err != nil || p != "s3cret" {
+		t.Fatalf("new item %q, %v", p, err)
+	}
+	if _, err := keyring.Get(legacyName, secretKey(c)); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("old item: %v", err)
 	}
 }

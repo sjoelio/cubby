@@ -102,10 +102,10 @@ func (t *sshTunnel) dial(addr string) (net.Conn, error) {
 	return &sshConn{in: in, out: out, life: life, addr: tunnelAddr(addr), cmd: cmd, errs: errs, tunnel: t}, nil
 }
 
-// sshWatched runs ssh, and ends it when dbtui dies, even from SIGKILL. Stdin reaching
+// sshWatched runs ssh, and ends it when cubby dies, even from SIGKILL. Stdin reaching
 // its end is not enough: while a server streams rows, ssh waits for its flow-control
 // window to drain, which never happens once nothing reads its stdout. The subshell
-// waits on a pipe that only dbtui holds open. exec keeps the pid that it kills.
+// waits on a pipe that only cubby holds open. exec keeps the pid that it kills.
 const sshWatched = `(read _ <&3; kill $$) </dev/null >/dev/null 2>&1 &
 exec 3<&-
 exec ssh "$@"`

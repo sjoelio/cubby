@@ -1,4 +1,4 @@
-module dbtui
+module cubby
 
 go 1.26.0
 

@@ -28,8 +28,11 @@ type savedConnection struct {
 	ReadOnly bool   `json:"read_only"`
 }
 
-// keychainService is the service of every keychain item that dbtui saves.
-const keychainService = "dbtui"
+// keychainService is the service of every keychain item that cubby saves.
+const keychainService = "cubby"
+
+// legacyName is cubby's old name. Its config directory and keychain items move over.
+const legacyName = "dbtui"
 
 // secretKey is the keychain account that holds connection c's password. It is made of
 // the settings that pick the server and the user, so an item that the file no longer
@@ -39,14 +42,29 @@ func secretKey(c connection) string {
 	return string(key)
 }
 
-// connectionsPath returns ~/.config/dbtui/connections.json. os.UserConfigDir is not used
+// connectionsPath returns ~/.config/cubby/connections.json. os.UserConfigDir is not used
 // because on macOS it points to ~/Library/Application Support.
 func connectionsPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".config", "dbtui", "connections.json"), nil
+	return filepath.Join(home, ".config", "cubby", "connections.json"), nil
+}
+
+// moveLegacyDir moves the config directory of legacyName, beside the one that holds
+// path, into its place. It does nothing when that directory exists already, or when
+// there is nothing to move.
+func moveLegacyDir(path string) error {
+	dir := filepath.Dir(path)
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	err := os.Rename(filepath.Join(filepath.Dir(dir), legacyName), dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // loadConnections reads the saved connections, with their passwords from the keychain.
@@ -77,6 +95,11 @@ func loadConnections(path string) ([]connection, map[string]string, error) {
 		key := secretKey(conns[i])
 		password, err := keyring.Get(keychainService, key)
 		if errors.Is(err, keyring.ErrNotFound) {
+			// An item saved under the old name is used, but is not held, so
+			// restoreConns moves it.
+			if password, err := keyring.Get(legacyName, key); err == nil {
+				conns[i].password = password
+			}
 			continue
 		}
 		if err != nil {
@@ -223,13 +246,17 @@ func (m *model) restoreConns(path string) {
 	}
 	m.flash = "Loaded saved connections: press enter to connect"
 	// A password that is not in the keychain yet, as in a file from before it was
-	// used, moves there now.
+	// used, or one saved under the old name, moves there now.
 	for _, c := range conns {
 		if _, ok := held[secretKey(c)]; c.password != "" && !ok {
 			if note := m.persistConns(); note != "" {
 				m.flash, m.failed = m.flash+note, true
-			} else {
-				m.flash = "Moved saved passwords into the keychain: press enter to connect"
+				return
+			}
+			m.flash = "Moved saved passwords into the keychain: press enter to connect"
+			// Only now is every password saved again, so the old items can go.
+			for _, c := range conns {
+				_ = keyring.Delete(legacyName, secretKey(c))
 			}
 			return
 		}
