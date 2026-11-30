@@ -269,7 +269,14 @@ func connectionDSN(c connection) (driver, dsn string, err error) {
 		if err != nil {
 			return "", "", err
 		}
-		u := url.URL{Scheme: "postgres", Host: addr, Path: "/" + c.database, RawQuery: q.Encode()}
+		// Without a database the server picks the one named after the user, which
+		// often does not exist. postgres nearly always does, and lets the sidebar
+		// list the server's databases.
+		database := c.database
+		if database == "" {
+			database = "postgres"
+		}
+		u := url.URL{Scheme: "postgres", Host: addr, Path: "/" + database, RawQuery: q.Encode()}
 		if c.user != "" && c.password != "" {
 			u.User = url.UserPassword(c.user, c.password)
 		} else if c.user != "" {

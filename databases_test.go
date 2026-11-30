@@ -133,6 +133,13 @@ func TestOpenDatabaseChangesOnlyTheDatabase(t *testing.T) {
 			t.Errorf("dsn %q lacks %q", dsn, want)
 		}
 	}
+	// Without a database, connect to postgres, not the one named after the user.
+	if _, dsn, err = connectionDSN(c); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(dsn, "db:5433/postgres?") {
+		t.Errorf("dsn %q does not name postgres", dsn)
+	}
 }
 
 func TestCatalogWithoutAPostgresDatabaseListsDatabases(t *testing.T) {
