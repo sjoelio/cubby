@@ -311,6 +311,7 @@ func (m *model) showRow(i, rowIdx, col int) {
 	m.focus = focusGrid
 	m.rowCursor, m.colCursor = rowIdx, col
 	m.clamp()
+	m.sideFolded = false
 	find := func() int {
 		return slices.IndexFunc(m.sideItems(), func(it sideItem) bool { return it.table == i })
 	}

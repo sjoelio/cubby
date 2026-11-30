@@ -991,3 +991,57 @@ func TestColumnsUseTheRoomTheScreenHas(t *testing.T) {
 		t.Fatalf("value cut on a wide screen:\n%s", v)
 	}
 }
+
+func TestLeftGoesUpTheSidebarALevelAtATime(t *testing.T) {
+	m := offlineBrowsing(t, 120, 30)
+	m.conns = append(m.conns, connection{name: "other", kind: "Postgres"})
+	at := func() sideItem { return m.sideItems()[m.sideCursor] }
+
+	// From a table to the schema it is listed under.
+	m.sideCursor = 4 // orders, under shop
+	press(m, "left")
+	if it := at(); it.schema != 1 || m.schema != "shop" {
+		t.Fatalf("cursor on %+v, schema %q", it, m.schema)
+	}
+	// On the open schema, left closes it.
+	press(m, "left")
+	if it := at(); it.schema != 1 || m.schema != "" || len(sidebarTables(m)) != 0 {
+		t.Fatalf("cursor on %+v, schema %q, tables %v", it, m.schema, sidebarTables(m))
+	}
+	// On a closed schema, left goes to the connection.
+	press(m, "left")
+	if it := at(); !it.isConn() || it.conn != 0 {
+		t.Fatalf("cursor on %+v", it)
+	}
+	// On the connection, left folds its list but keeps it connected.
+	press(m, "left")
+	if got := len(m.sideItems()); got != 2 || !m.conns[0].connected || m.activeConn != 0 {
+		t.Fatalf("items %v, connected %v", m.sideItems(), m.conns[0].connected)
+	}
+	if view := m.View(); strings.Contains(view, "crm") || strings.Contains(view, "▾") {
+		t.Fatalf("view:\n%s", view)
+	}
+	press(m, "left")
+	if it := at(); !it.isConn() || it.conn != 0 {
+		t.Fatalf("cursor on %+v", it)
+	}
+	// Right unfolds it again.
+	press(m, "right")
+	if got := len(m.sideItems()); got != 5 {
+		t.Fatalf("items %v", m.sideItems())
+	}
+}
+
+func TestLeftFromATableWithoutSchemasGoesToTheConnection(t *testing.T) {
+	m := offline(t, 120, 30)
+	m.focus = focusSidebar
+	press(m, "left")
+	if it := m.sideItems()[m.sideCursor]; !it.isConn() {
+		t.Fatalf("cursor on %+v", it)
+	}
+	// Searching shows the folded tables again.
+	press(m, "left", "f", "ord")
+	if got := fmt.Sprint(sidebarTables(m)); got != "[orders]" {
+		t.Fatalf("tables = %s", got)
+	}
+}
