@@ -138,9 +138,9 @@ func TestGridCannotBeEditedWhileAQueryRuns(t *testing.T) {
 	}
 }
 
-// An ssh that a dead dbtui left behind would hold its session open indefinitely.
-func TestSSHDiesWithDbtui(t *testing.T) {
-	const helper = "DBTUI_TEST_TUNNEL_HELPER"
+// An ssh that a dead cubby left behind would hold its session open indefinitely.
+func TestSSHDiesWithCubby(t *testing.T) {
+	const helper = "CUBBY_TEST_TUNNEL_HELPER"
 	if os.Getenv(helper) != "" {
 		pidFile := os.Getenv(helper)
 		if _, err := (&sshTunnel{dest: "bastion"}).dial("db:1"); err != nil {
@@ -158,7 +158,7 @@ func TestSSHDiesWithDbtui(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	// Ignoring stdin stands in for an ssh waiting on its flow-control window.
 	fakeSSH(t, "echo $$ > '"+pidFile+"'; exec sleep 60")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestSSHDiesWithDbtui$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSSHDiesWithCubby$")
 	cmd.Env = append(os.Environ(), helper+"="+pidFile)
 	cmd.Run()
 	data, err := os.ReadFile(pidFile)
@@ -173,7 +173,7 @@ func TestSSHDiesWithDbtui(t *testing.T) {
 	for syscall.Kill(pid, 0) == nil {
 		if time.Now().After(deadline) {
 			syscall.Kill(pid, syscall.SIGKILL)
-			t.Fatal("ssh outlived dbtui")
+			t.Fatal("ssh outlived cubby")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

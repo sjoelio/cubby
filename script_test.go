@@ -252,16 +252,16 @@ func startRun(t *testing.T, m *model, text string) (screen, tea.Cmd) {
 
 func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 	begin := map[string]string{"Postgres": "BEGIN", "MySQL": "START TRANSACTION"}[sc.kind]
-	names := func() string { return scalar(t, m, "SELECT COUNT(*) FROM dbtui_script") }
-	mustRun(t, m, "DROP TABLE IF EXISTS dbtui_script", "CREATE TABLE dbtui_script (id INT PRIMARY KEY, name VARCHAR(20))",
-		"INSERT INTO dbtui_script VALUES (1, 'ann'), (2, 'bob')")
+	names := func() string { return scalar(t, m, "SELECT COUNT(*) FROM cubby_script") }
+	mustRun(t, m, "DROP TABLE IF EXISTS cubby_script", "CREATE TABLE cubby_script (id INT PRIMARY KEY, name VARCHAR(20))",
+		"INSERT INTO cubby_script VALUES (1, 'ann'), (2, 'bob')")
 	defer func() {
 		runSQL(t, m, "ROLLBACK")
-		mustRun(t, m, "DROP TABLE dbtui_script")
+		mustRun(t, m, "DROP TABLE cubby_script")
 	}()
 
 	t.Run("reads run at once and each shows", func(t *testing.T) {
-		if s, cmd := startRun(t, m, "SELECT name FROM dbtui_script WHERE id = 1; SELECT id, name FROM dbtui_script ORDER BY id;"); s != screenMain || cmd == nil {
+		if s, cmd := startRun(t, m, "SELECT name FROM cubby_script WHERE id = 1; SELECT id, name FROM cubby_script ORDER BY id;"); s != screenMain || cmd == nil {
 			t.Fatalf("screen %v: %s", s, m.flash)
 		} else {
 			m.Update(cmd())
@@ -279,7 +279,7 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 	})
 
 	t.Run("a write among reads asks first", func(t *testing.T) {
-		s, _ := startRun(t, m, "SELECT 1; DELETE FROM dbtui_script")
+		s, _ := startRun(t, m, "SELECT 1; DELETE FROM cubby_script")
 		if s != screenConfirm {
 			t.Fatalf("screen %v", s)
 		}
@@ -290,13 +290,13 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 	})
 
 	t.Run("delete then rollback in one run", func(t *testing.T) {
-		tb := openNamed(t, m, "dbtui_script")
+		tb := openNamed(t, m, "cubby_script")
 		if len(tb.rows) != 2 {
 			t.Fatalf("rows before: %d", len(tb.rows))
 		}
 		for _, script := range []string{
-			begin + "; DELETE FROM dbtui_script; ROLLBACK;",
-			strings.ToLower(begin) + ";\ndelete from dbtui_script;\nrollback",
+			begin + "; DELETE FROM cubby_script; ROLLBACK;",
+			strings.ToLower(begin) + ";\ndelete from cubby_script;\nrollback",
 		} {
 			runSQL(t, m, script)
 			if m.resultFailed || m.failed || len(m.results) != 3 {
@@ -322,7 +322,7 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 	})
 
 	t.Run("delete then select then rollback shows the delete inside", func(t *testing.T) {
-		runSQL(t, m, begin+"; DELETE FROM dbtui_script WHERE id = 1; SELECT COUNT(*) FROM dbtui_script; ROLLBACK")
+		runSQL(t, m, begin+"; DELETE FROM cubby_script WHERE id = 1; SELECT COUNT(*) FROM cubby_script; ROLLBACK")
 		if m.resultFailed || m.resultIdx != 2 || m.resultGrid.rows[0][0] != "1" {
 			t.Fatalf("selected %d, %+v, %s", m.resultIdx, m.resultGrid, m.resultMsg)
 		}
@@ -332,15 +332,15 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 	})
 
 	t.Run("delete then commit keeps it", func(t *testing.T) {
-		mustRun(t, m, begin+"; DELETE FROM dbtui_script WHERE id = 2; COMMIT")
+		mustRun(t, m, begin+"; DELETE FROM cubby_script WHERE id = 2; COMMIT")
 		if m.db.inTransaction() || names() != "1" {
 			t.Fatalf("in tx %v, %s rows", m.db.inTransaction(), names())
 		}
-		mustRun(t, m, "INSERT INTO dbtui_script VALUES (2, 'bob')")
+		mustRun(t, m, "INSERT INTO cubby_script VALUES (2, 'bob')")
 	})
 
 	t.Run("a transaction stays open across runs", func(t *testing.T) {
-		mustRun(t, m, begin+"; DELETE FROM dbtui_script")
+		mustRun(t, m, begin+"; DELETE FROM cubby_script")
 		if !m.db.inTransaction() || !strings.Contains(m.viewTitle(), "transaction open") {
 			t.Fatalf("in tx %v, title %s", m.db.inTransaction(), m.viewTitle())
 		}
@@ -354,11 +354,11 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 	})
 
 	t.Run("a failure stops the run, so COMMIT does not run", func(t *testing.T) {
-		runSQL(t, m, begin+"; DELETE FROM dbtui_script WHERE id = 1; SELECT * FROM dbtui_nope; COMMIT; DELETE FROM dbtui_script")
+		runSQL(t, m, begin+"; DELETE FROM cubby_script WHERE id = 1; SELECT * FROM cubby_nope; COMMIT; DELETE FROM cubby_script")
 		if len(m.results) != 5 || m.resultIdx != 2 || !m.resultFailed {
 			t.Fatalf("%d results, selected %d: %s", len(m.results), m.resultIdx, m.resultMsg)
 		}
-		for _, want := range []string{"Statement 3 of 5", "dbtui_nope", "2 later statement(s) did not run", "transaction is still open"} {
+		for _, want := range []string{"Statement 3 of 5", "cubby_nope", "2 later statement(s) did not run", "transaction is still open"} {
 			if !strings.Contains(m.resultMsg, want) {
 				t.Fatalf("missing %q in %q", want, m.resultMsg)
 			}
@@ -379,15 +379,15 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 	})
 
 	t.Run("outside a transaction, statements before a failure stay", func(t *testing.T) {
-		runSQL(t, m, "INSERT INTO dbtui_script VALUES (3, 'cy'); SELECT * FROM dbtui_nope; DELETE FROM dbtui_script")
+		runSQL(t, m, "INSERT INTO cubby_script VALUES (3, 'cy'); SELECT * FROM cubby_nope; DELETE FROM cubby_script")
 		if !m.resultFailed || names() != "3" {
 			t.Fatalf("failed %v, %s rows", m.resultFailed, names())
 		}
-		mustRun(t, m, "DELETE FROM dbtui_script WHERE id = 3")
+		mustRun(t, m, "DELETE FROM cubby_script WHERE id = 3")
 	})
 
 	t.Run("a capped result cannot let a later statement escape the transaction", func(t *testing.T) {
-		runSQL(t, m, begin+"; DELETE FROM dbtui_script WHERE id = 1; "+sc.longQuery+"; DELETE FROM dbtui_script WHERE id = 2; COMMIT")
+		runSQL(t, m, begin+"; DELETE FROM cubby_script WHERE id = 1; "+sc.longQuery+"; DELETE FROM cubby_script WHERE id = 2; COMMIT")
 		// Stopping the rows may end the session. The rest must then fail, not autocommit.
 		if m.db.inTransaction() {
 			runSQL(t, m, "ROLLBACK")
@@ -418,7 +418,7 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 	})
 
 	t.Run("esc stops the run and the rest does not run", func(t *testing.T) {
-		s, cmd := startRun(t, m, "SELECT 7; "+sc.slowQuery+"; DELETE FROM dbtui_script")
+		s, cmd := startRun(t, m, "SELECT 7; "+sc.slowQuery+"; DELETE FROM cubby_script")
 		if s == screenConfirm {
 			_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 		}
@@ -443,11 +443,11 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 
 	t.Run("a routine body stays whole", func(t *testing.T) {
 		create := map[string]string{
-			"MySQL":    "CREATE PROCEDURE dbtui_p() BEGIN DECLARE n INT; SET n = 1; IF n = 1 THEN SELECT n; END IF; END; CALL dbtui_p()",
-			"Postgres": "CREATE PROCEDURE dbtui_p() LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END; CALL dbtui_p()",
+			"MySQL":    "CREATE PROCEDURE cubby_p() BEGIN DECLARE n INT; SET n = 1; IF n = 1 THEN SELECT n; END IF; END; CALL cubby_p()",
+			"Postgres": "CREATE PROCEDURE cubby_p() LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END; CALL cubby_p()",
 		}[sc.kind]
-		mustRun(t, m, "DROP PROCEDURE IF EXISTS dbtui_p")
-		defer mustRun(t, m, "DROP PROCEDURE dbtui_p")
+		mustRun(t, m, "DROP PROCEDURE IF EXISTS cubby_p")
+		defer mustRun(t, m, "DROP PROCEDURE cubby_p")
 		runSQL(t, m, create)
 		if m.resultFailed || len(m.results) != 2 {
 			t.Fatalf("%d results: %s", len(m.results), m.resultMsg)
@@ -456,7 +456,7 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 
 	if sc.kind == "Postgres" {
 		t.Run("a failed Postgres transaction needs ROLLBACK, and COMMIT does not save", func(t *testing.T) {
-			runSQL(t, m, "BEGIN; DELETE FROM dbtui_script; SELECT * FROM dbtui_nope")
+			runSQL(t, m, "BEGIN; DELETE FROM cubby_script; SELECT * FROM cubby_nope")
 			if m.failed {
 				t.Fatalf("flash %q", m.flash)
 			}

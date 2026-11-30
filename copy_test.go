@@ -323,14 +323,14 @@ func TestServersCopiedInsertsRestoreTheRows(t *testing.T) {
 			if sc.kind == "Postgres" {
 				binary, truth, rawHex = "BYTEA", "true", `'\xFF00'`
 			}
-			mustRun(t, m, "DROP TABLE IF EXISTS dbtui_copy",
-				fmt.Sprintf(`CREATE TABLE dbtui_copy (id INT PRIMARY KEY, zip VARCHAR(20), note TEXT, total DECIMAL(10, 2),
+			mustRun(t, m, "DROP TABLE IF EXISTS cubby_copy",
+				fmt.Sprintf(`CREATE TABLE cubby_copy (id INT PRIMARY KEY, zip VARCHAR(20), note TEXT, total DECIMAL(10, 2),
 					ok %s, seen %s, raw %s, %s INT, doubled INT GENERATED ALWAYS AS (id * 2) STORED)`,
 					boolean, sc.timestamp, binary, group),
-				fmt.Sprintf(`INSERT INTO dbtui_copy (id, zip, note, total, ok, seen, raw, %s) VALUES
+				fmt.Sprintf(`INSERT INTO cubby_copy (id, zip, note, total, ok, seen, raw, %s) VALUES
 					(1, '007', 'it''s', 12.50, %s, '2026-01-02 03:04:05', %s, -3),
 					(2, 'true', NULL, NULL, NULL, NULL, NULL, NULL)`, group, truth, rawHex))
-			defer mustRun(t, m, "DROP TABLE dbtui_copy")
+			defer mustRun(t, m, "DROP TABLE cubby_copy")
 			// Straight to the server: the SQL box turns a tab into spaces, as it would a pasted one.
 			direct := func(t *testing.T, text string, args ...any) {
 				t.Helper()
@@ -343,10 +343,10 @@ func TestServersCopiedInsertsRestoreTheRows(t *testing.T) {
 				}
 			}
 			awkward := `back\slash \' -- ; "quoted"` + "\nnew line\ttab é"
-			direct(t, "UPDATE dbtui_copy SET note = "+d.placeholder(1)+" WHERE id = 2", awkward)
+			direct(t, "UPDATE cubby_copy SET note = "+d.placeholder(1)+" WHERE id = 2", awkward)
 
 			// Read again, because the write above bypassed the app.
-			tb := openNamed(t, m, "dbtui_copy")
+			tb := openNamed(t, m, "cubby_copy")
 			reloaded, err := loadTable(context.Background(), m.db, tb)
 			if err != nil {
 				t.Fatal(err)
@@ -383,21 +383,21 @@ func TestServersCopiedInsertsRestoreTheRows(t *testing.T) {
 				if !strings.Contains(*got, "(1, '007', 'it''s', 12.50, ") {
 					t.Fatalf("numbers should be bare and text quoted:\n%s", *got)
 				}
-				direct(t, "DELETE FROM dbtui_copy")
+				direct(t, "DELETE FROM cubby_copy")
 				direct(t, *got)
 				compare(t)
 			})
 
 			t.Run("from a result", func(t *testing.T) {
 				columns := "id, zip, note, total, ok, seen, raw, " + group
-				runSQL(t, m, "SELECT "+columns+" FROM dbtui_copy ORDER BY id")
+				runSQL(t, m, "SELECT "+columns+" FROM cubby_copy ORDER BY id")
 				m.focus = focusGrid
 				press(m, "a", "y", "s")
 				if !strings.Contains(*got, "(1, '007', 'it''s', 12.50, ") {
 					t.Fatalf("quoting differs from the Data tab:\n%s", *got)
 				}
-				text := strings.ReplaceAll(*got, placeholderTable, "dbtui_copy")
-				direct(t, "DELETE FROM dbtui_copy")
+				text := strings.ReplaceAll(*got, placeholderTable, "cubby_copy")
+				direct(t, "DELETE FROM cubby_copy")
 				direct(t, text)
 				compare(t)
 			})
@@ -412,8 +412,8 @@ func TestServersCopiedInsertBatches(t *testing.T) {
 			c := connectionFromEnv(t, sc)
 			m := connected(t, c)
 			got := captureClipboard(m)
-			mustRun(t, m, "DROP TABLE IF EXISTS dbtui_batch", "CREATE TABLE dbtui_batch (id INT PRIMARY KEY, v TEXT)")
-			defer func() { mustRun(t, m, "DROP TABLE dbtui_batch") }()
+			mustRun(t, m, "DROP TABLE IF EXISTS cubby_batch", "CREATE TABLE cubby_batch (id INT PRIMARY KEY, v TEXT)")
+			defer func() { mustRun(t, m, "DROP TABLE cubby_batch") }()
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			exec := func(m *model, text string) {
@@ -424,22 +424,22 @@ func TestServersCopiedInsertBatches(t *testing.T) {
 			}
 			count := func(m *model) string {
 				t.Helper()
-				return scalar(t, m, "SELECT COUNT(*) FROM dbtui_batch")
+				return scalar(t, m, "SELECT COUNT(*) FROM cubby_batch")
 			}
 
 			var tuples []string
 			for i := range maxRows {
 				tuples = append(tuples, fmt.Sprintf("(%d, 'row %d')", i, i))
 			}
-			exec(m, "INSERT INTO dbtui_batch VALUES "+strings.Join(tuples, ", "))
-			mustRun(t, m, "UPDATE dbtui_batch SET v = v") // a write reloads what the app holds
-			openNamed(t, m, "dbtui_batch")
+			exec(m, "INSERT INTO cubby_batch VALUES "+strings.Join(tuples, ", "))
+			mustRun(t, m, "UPDATE cubby_batch SET v = v") // a write reloads what the app holds
+			openNamed(t, m, "cubby_batch")
 			m.focus = focusGrid
 			press(m, "a", "y", "s")
 			if n := strings.Count(*got, "INSERT INTO"); n != 1 {
 				t.Fatalf("%d statements for %d rows", n, maxRows)
 			}
-			exec(m, "DELETE FROM dbtui_batch")
+			exec(m, "DELETE FROM cubby_batch")
 			exec(m, *got)
 			if n := count(m); n != fmt.Sprint(maxRows) {
 				t.Fatalf("%s rows after the paste", n)
@@ -452,21 +452,21 @@ func TestServersCopiedInsertBatches(t *testing.T) {
 			before := scalar(t, m, "SELECT @@GLOBAL.max_allowed_packet")
 			exec(m, "SET GLOBAL max_allowed_packet = 1048576")
 			defer exec(m, "SET GLOBAL max_allowed_packet = "+before)
-			exec(m, "DELETE FROM dbtui_batch")
-			exec(m, "ALTER TABLE dbtui_batch MODIFY v MEDIUMTEXT") // TEXT holds 64 KiB here
+			exec(m, "DELETE FROM cubby_batch")
+			exec(m, "ALTER TABLE cubby_batch MODIFY v MEDIUMTEXT") // TEXT holds 64 KiB here
 			for i := range 5 {
-				exec(m, fmt.Sprintf("INSERT INTO dbtui_batch VALUES (%d, REPEAT('x', 400000))", i))
+				exec(m, fmt.Sprintf("INSERT INTO cubby_batch VALUES (%d, REPEAT('x', 400000))", i))
 			}
 			// The limit applies to new connections.
 			low := connected(t, c)
 			lowGot := captureClipboard(low)
-			openNamed(t, low, "dbtui_batch")
+			openNamed(t, low, "cubby_batch")
 			low.focus = focusGrid
 			press(low, "a", "y", "s")
 			if low.failed || !strings.Contains(low.flash, "in 3 statements") {
 				t.Fatalf("flash = %q", low.flash)
 			}
-			exec(low, "DELETE FROM dbtui_batch")
+			exec(low, "DELETE FROM cubby_batch")
 			for _, stmt := range low.dialect().splitStatements(*lowGot) {
 				exec(low, stmt.text)
 			}
@@ -497,24 +497,24 @@ func TestServersCopiedNumbersStayBare(t *testing.T) {
 					want[i] = "5.00"
 				}
 			}
-			mustRun(t, m, "DROP TABLE IF EXISTS dbtui_numbers",
-				"CREATE TABLE dbtui_numbers ("+strings.Join(columns, ", ")+")",
-				"INSERT INTO dbtui_numbers VALUES ("+strings.Join(values, ", ")+")")
-			defer mustRun(t, m, "DROP TABLE dbtui_numbers")
+			mustRun(t, m, "DROP TABLE IF EXISTS cubby_numbers",
+				"CREATE TABLE cubby_numbers ("+strings.Join(columns, ", ")+")",
+				"INSERT INTO cubby_numbers VALUES ("+strings.Join(values, ", ")+")")
+			defer mustRun(t, m, "DROP TABLE cubby_numbers")
 			tuple := "(" + strings.Join(want, ", ") + ");"
 
-			openNamed(t, m, "dbtui_numbers")
+			openNamed(t, m, "cubby_numbers")
 			m.focus = focusGrid
 			press(m, "y", "s")
 			if !strings.HasSuffix(*got, tuple) {
 				t.Fatalf("Data tab:\n%s\nwant %s", *got, tuple)
 			}
-			runSQL(t, m, "SELECT * FROM dbtui_numbers")
+			runSQL(t, m, "SELECT * FROM cubby_numbers")
 			press(m, "y", "s")
 			if !strings.HasSuffix(*got, tuple) {
 				t.Fatalf("result:\n%s\nwant %s", *got, tuple)
 			}
-			runSQL(t, m, "SELECT COUNT(*) AS n, SUM(c1) AS s, 'x' AS t, '007' AS z FROM dbtui_numbers")
+			runSQL(t, m, "SELECT COUNT(*) AS n, SUM(c1) AS s, 'x' AS t, '007' AS z FROM cubby_numbers")
 			press(m, "y", "s")
 			if !strings.Contains(*got, "(1, 5, 'x', '007');") {
 				t.Fatalf("computed result:\n%s", *got)

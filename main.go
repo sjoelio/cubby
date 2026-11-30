@@ -1,4 +1,4 @@
-// dbtui is a terminal database client for MySQL and Postgres.
+// cubby is a terminal database client for MySQL and Postgres.
 package main
 
 import (
@@ -2208,7 +2208,7 @@ func (m *model) View() string {
 
 func (m *model) viewTitle() string {
 	logo := ""
-	for i, ch := range "dbtui" {
+	for i, ch := range "cubby" {
 		color := []lipgloss.Color{cPink, cViolet, cBlue, cCyan, cGreen}[i]
 		logo += lipgloss.NewStyle().Foreground(color).Bold(true).Render(string(ch))
 	}
@@ -2880,11 +2880,15 @@ func main() {
 	if path, err := connectionsPath(); err != nil {
 		m.flash, m.failed = "Connections will not be saved: "+oneLine(err), true
 	} else {
+		moveErr := moveLegacyDir(path)
 		m.restoreConns(path)
+		if moveErr != nil {
+			m.flash, m.failed = "Could not move the old "+legacyName+" connections: "+oneLine(moveErr), true
+		}
 	}
 	if _, err := tea.NewProgram(m, tea.WithAltScreen()).Run(); err != nil {
 		m.closeAll()
-		fmt.Fprintln(os.Stderr, "dbtui:", err)
+		fmt.Fprintln(os.Stderr, "cubby:", err)
 		os.Exit(1)
 	}
 }
