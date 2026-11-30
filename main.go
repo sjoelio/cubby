@@ -298,7 +298,7 @@ type schemaChange struct {
 
 type connection struct {
 	name, kind, host, port, user, database string
-	password, options                      string // the password is saved in plaintext: see store.go
+	password, options                      string // the password is saved in the keychain: see store.go
 	ssh                                    string // ssh destination to tunnel through, if any
 	readOnly                               bool   // the server and the UI refuse writes
 	connected                              bool
@@ -363,6 +363,7 @@ type model struct {
 
 	conns      []connection
 	connsPath  string                 // the file that keeps conns; empty means they are not saved
+	secrets    map[string]string      // the passwords that the keychain holds, by secretKey
 	joins      map[string]joinHistory // the joins last accepted, by connection name
 	joinsPath  string                 // the file that keeps joins; empty means they are not saved
 	activeConn int                    // -1 until a connection opens

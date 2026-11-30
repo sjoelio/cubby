@@ -14,7 +14,7 @@ import (
 func TestRecentJoinsComeFirst(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "connections.json")
-	if err := saveConnections(path, []connection{{name: "one"}, {name: "two"}}); err != nil {
+	if _, err := saveConnections(path, []connection{{name: "one"}, {name: "two"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	m := typing(t, "")

@@ -1,11 +1,34 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zalando/go-keyring"
 )
+
+// TestMain keeps the tests away from the real keychain.
+func TestMain(m *testing.M) {
+	keyring.MockInit()
+	os.Exit(m.Run())
+}
+
+// emptyKeychain gives the test a keychain of its own.
+func emptyKeychain(t *testing.T) {
+	t.Helper()
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+}
+
+// brokenKeychain makes every keychain call fail.
+func brokenKeychain(t *testing.T) {
+	t.Helper()
+	keyring.MockInitWithError(errors.New("locked"))
+	t.Cleanup(keyring.MockInit)
+}
 
 func TestConnectionsPathIsInDotConfig(t *testing.T) {
 	t.Setenv("HOME", "/home/me")
@@ -24,10 +47,10 @@ func TestConnectionsRoundTrip(t *testing.T) {
 		{name: "a", kind: "Postgres", host: "db", port: "5432", user: "me", password: " p w ", database: "shop", options: "sslmode=disable", ssh: "me@bastion", readOnly: true},
 		{name: "b", kind: "MySQL", host: "h", port: "3306"},
 	}
-	if err := saveConnections(path, want); err != nil {
+	if _, err := saveConnections(path, want, nil); err != nil {
 		t.Fatal(err)
 	}
-	got, err := loadConnections(path)
+	got, _, err := loadConnections(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +65,7 @@ func TestConnectionsFileIsPrivate(t *testing.T) {
 	if err := os.WriteFile(path, []byte("[]"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveConnections(path, []connection{{name: "a", password: "secret"}}); err != nil {
+	if _, err := saveConnections(path, []connection{{name: "a", password: "secret"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
@@ -147,7 +170,7 @@ func TestDuplicateConnectionCopiesSettingsNotTheSession(t *testing.T) {
 	if m.flash != "Added a copy: press enter to connect" {
 		t.Fatalf("flash = %q", m.flash)
 	}
-	got, err := loadConnections(path)
+	got, _, err := loadConnections(path)
 	if err != nil || len(got) != 3 || got[2] != want {
 		t.Fatalf("file holds %+v, %v", got, err)
 	}
@@ -186,8 +209,177 @@ func TestEditUpdatesTheConnectionAndFile(t *testing.T) {
 	if m.screen != screenMain || len(m.conns) != 2 || m.conns[1] != want {
 		t.Fatalf("after save: %+v, %q", m.conns, m.formMsg)
 	}
-	got, err := loadConnections(path)
+	got, _, err := loadConnections(path)
 	if err != nil || len(got) != 2 || got[1] != want {
 		t.Fatalf("file holds %+v, %v", got, err)
+	}
+}
+
+func TestPasswordsAreInTheKeychainNotTheFile(t *testing.T) {
+	emptyKeychain(t)
+	path := filepath.Join(t.TempDir(), "connections.json")
+	c := connection{name: "a", kind: "Postgres", host: "db", port: "5432", user: "me", password: "s3cret", database: "shop"}
+	held, err := saveConnections(path, []connection{c, {name: "b"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "s3cret") || strings.Count(string(data), `"keychain": true`) != 1 {
+		t.Fatalf("file holds %s", data)
+	}
+	if p, err := keyring.Get(keychainService, secretKey(c)); err != nil || p != "s3cret" {
+		t.Fatalf("keychain holds %q, %v", p, err)
+	}
+	if len(held) != 1 || held[secretKey(c)] != "s3cret" {
+		t.Fatalf("held %v", held)
+	}
+}
+
+func TestChangedConnectionReplacesItsKeychainItem(t *testing.T) {
+	emptyKeychain(t)
+	path := filepath.Join(t.TempDir(), "connections.json")
+	old := connection{name: "a", host: "db", password: "one"}
+	held, err := saveConnections(path, []connection{old}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := old
+	renamed.name, renamed.password = "b", "two"
+	if held, err = saveConnections(path, []connection{renamed}, held); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := keyring.Get(keychainService, secretKey(old)); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("old item: %v", err)
+	}
+	if len(held) != 1 || held[secretKey(renamed)] != "two" {
+		t.Fatalf("held %v", held)
+	}
+	if held, err = saveConnections(path, nil, held); err != nil || len(held) != 0 {
+		t.Fatalf("held %v, %v", held, err)
+	}
+	if _, err := keyring.Get(keychainService, secretKey(renamed)); !errors.Is(err, keyring.ErrNotFound) {
+		t.Fatalf("removed connection's item: %v", err)
+	}
+}
+
+func TestFailedFileWriteKeepsTheOldItems(t *testing.T) {
+	emptyKeychain(t)
+	path := filepath.Join(t.TempDir(), "connections.json")
+	old := connection{name: "a", host: "db", password: "one"}
+	held, err := saveConnections(path, []connection{old}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := old
+	renamed.name = "b"
+	// A directory in the file's place makes the rename fail.
+	blocked := filepath.Join(t.TempDir(), "connections.json")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocked, "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveConnections(blocked, []connection{renamed}, held); err == nil {
+		t.Fatal("saved over a directory")
+	}
+	got, _, err := loadConnections(path)
+	if err != nil || len(got) != 1 || got[0] != old {
+		t.Fatalf("old file gives %+v, %v", got, err)
+	}
+}
+
+func TestSameKeyDifferentPasswordsStayApart(t *testing.T) {
+	emptyKeychain(t)
+	path := filepath.Join(t.TempDir(), "connections.json")
+	want := []connection{{name: "a", host: "db", password: "one"}, {name: "a", host: "db", password: "two"}}
+	if _, err := saveConnections(path, want, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := loadConnections(path)
+	if err != nil || len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+func TestMissingKeychainItemLeavesThePasswordEmpty(t *testing.T) {
+	emptyKeychain(t)
+	path := filepath.Join(t.TempDir(), "connections.json")
+	c := connection{name: "a", host: "db", password: "one"}
+	if _, err := saveConnections(path, []connection{c}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := keyring.Delete(keychainService, secretKey(c)); err != nil {
+		t.Fatal(err)
+	}
+	got, held, err := loadConnections(path)
+	c.password = ""
+	if err != nil || len(got) != 1 || got[0] != c || len(held) != 0 {
+		t.Fatalf("got %+v, %v, %v", got, held, err)
+	}
+}
+
+func TestBrokenKeychainKeepsPasswordsInTheFile(t *testing.T) {
+	brokenKeychain(t)
+	path := filepath.Join(t.TempDir(), "connections.json")
+	m := newModel()
+	m.restoreConns(path)
+	m.conns = []connection{{name: "a", host: "db", password: "one"}}
+	note := m.persistConns()
+	if !strings.Contains(note, "passwords kept in the file: keychain: locked") {
+		t.Fatalf("note %q", note)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), `"password": "one"`) || strings.Contains(string(data), "keychain") {
+		t.Fatalf("file holds %s, %v", data, err)
+	}
+}
+
+func TestUnreadableKeychainStopsSaving(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "connections.json")
+	emptyKeychain(t)
+	if _, err := saveConnections(path, []connection{{name: "a", host: "db", password: "one"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokenKeychain(t)
+	m := newModel()
+	m.restoreConns(path)
+	if !m.failed || m.flash != "Connections will not be saved: keychain: locked" || m.connsPath != "" {
+		t.Fatalf("flash %q, path %q", m.flash, m.connsPath)
+	}
+	m.conns = append(m.conns, connection{name: "b"})
+	m.persistConns()
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(before) {
+		t.Fatalf("file changed: %s", after)
+	}
+}
+
+func TestPlaintextPasswordsMoveIntoTheKeychain(t *testing.T) {
+	emptyKeychain(t)
+	path := filepath.Join(t.TempDir(), "connections.json")
+	old := `[{"name": "a", "kind": "Postgres", "host": "db", "port": "5432", "user": "me", "password": "one", "database": "", "options": "", "ssh": "", "read_only": false}]`
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := newModel()
+	m.restoreConns(path)
+	if m.failed || m.flash != "Moved saved passwords into the keychain: press enter to connect" {
+		t.Fatalf("flash %q", m.flash)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(data), "one") {
+		t.Fatalf("file holds %s, %v", data, err)
+	}
+	again := newModel()
+	again.restoreConns(path)
+	if len(again.conns) != 1 || again.conns[0].password != "one" || again.flash != "Loaded saved connections: press enter to connect" {
+		t.Fatalf("conns %+v, flash %q", again.conns, again.flash)
 	}
 }
