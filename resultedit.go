@@ -8,7 +8,40 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
+
+func (m *model) updateSave(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.screen, m.saving = screenMain, nil
+	case "enter":
+		m.screen = screenMain
+		return m, m.commitSave()
+	}
+	return m, nil
+}
+
+func (m *model) viewSave() string {
+	var stmts []string
+	for _, c := range m.saving.changes {
+		stmts = append(stmts, c.preview)
+	}
+	limit := max(m.h-10, 1)
+	width := max(m.w-10, 20)
+	lines := []string{bold.Render(fmt.Sprintf("Save %d change(s) to %s?", len(stmts), m.saving.table.name)), ""}
+	for i, s := range stmts {
+		if i == limit {
+			lines = append(lines, muted.Render(fmt.Sprintf("… and %d more", len(stmts)-limit)))
+			break
+		}
+		lines = append(lines, highlightSQL(clip(cleanCell(s), width)))
+	}
+	lines = append(lines, "",
+		lipgloss.NewStyle().Foreground(cGreen).Bold(true).Render("enter")+muted.Render(" commit      ")+
+			lipgloss.NewStyle().Foreground(cPink).Bold(true).Render("esc")+muted.Render(" cancel"))
+	return modal(strings.Join(lines, "\n"), cViolet)
+}
 
 // Editing on the Results tab. A result can change only when its statement reads one
 // listed table, with no join, grouping or set operation, so that each row of the
