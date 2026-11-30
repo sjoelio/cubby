@@ -7,10 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/zalando/go-keyring"
 )
 
-// savedConnection is one connection as stored on disk. The password is plaintext,
-// as in ~/.pgpass, so the file must stay readable by its owner only.
+// savedConnection is one connection as stored on disk. The password is in the OS
+// keychain when Keychain is set. Otherwise it is plaintext here, as in ~/.pgpass, so the
+// file must stay readable by its owner only.
 type savedConnection struct {
 	Name     string `json:"name"`
 	Kind     string `json:"kind"`
@@ -18,10 +21,22 @@ type savedConnection struct {
 	Port     string `json:"port"`
 	User     string `json:"user"`
 	Password string `json:"password"`
+	Keychain bool   `json:"keychain,omitempty"`
 	Database string `json:"database"`
 	Options  string `json:"options"`
 	SSH      string `json:"ssh"`
 	ReadOnly bool   `json:"read_only"`
+}
+
+// keychainService is the service of every keychain item that dbtui saves.
+const keychainService = "dbtui"
+
+// secretKey is the keychain account that holds connection c's password. It is made of
+// the settings that pick the server and the user, so an item that the file no longer
+// matches can never send its password to another server.
+func secretKey(c connection) string {
+	key, _ := json.Marshal([]string{c.name, c.kind, c.host, c.port, c.user, c.database})
+	return string(key)
 }
 
 // connectionsPath returns ~/.config/dbtui/connections.json. os.UserConfigDir is not used
@@ -34,43 +49,115 @@ func connectionsPath() (string, error) {
 	return filepath.Join(home, ".config", "dbtui", "connections.json"), nil
 }
 
-// loadConnections reads the saved connections. A missing file means none are saved.
-func loadConnections(path string) ([]connection, error) {
+// loadConnections reads the saved connections, with their passwords from the keychain.
+// A missing file means none are saved. It also returns the passwords that it read from
+// the keychain, by secretKey. A keychain item that is gone leaves its password empty.
+func loadConnections(path string) ([]connection, map[string]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var saved []savedConnection
 	if err := json.Unmarshal(data, &saved); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
 	conns := make([]connection, len(saved))
+	held := map[string]string{}
 	for i, s := range saved {
 		conns[i] = connection{
 			name: s.Name, kind: s.Kind, host: s.Host, port: s.Port,
 			user: s.User, password: s.Password, database: s.Database, options: s.Options, ssh: s.SSH, readOnly: s.ReadOnly,
 		}
+		if !s.Keychain {
+			continue
+		}
+		key := secretKey(conns[i])
+		password, err := keyring.Get(keychainService, key)
+		if errors.Is(err, keyring.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("keychain: %w", err)
+		}
+		conns[i].password, held[key] = password, password
 	}
-	return conns, nil
+	return conns, held, nil
 }
 
-// saveConnections replaces the file in one step, so that a crash cannot leave half of it.
-func saveConnections(path string, conns []connection) error {
+// keychainError reports that the file was saved with its passwords in it, because the
+// keychain could not take them.
+type keychainError struct{ err error }
+
+func (e keychainError) Error() string {
+	return "passwords kept in the file: keychain: " + e.err.Error()
+}
+
+// saveConnections writes the connections to path and their passwords to the keychain.
+// held is what the keychain holds, by secretKey, and it returns what the keychain holds
+// afterwards. An item is removed only once the file no longer needs it, so a failed
+// write leaves the old file working. If the keychain fails, the passwords go into the
+// file, and the error is a keychainError.
+func saveConnections(path string, conns []connection, held map[string]string) (map[string]string, error) {
 	saved := make([]savedConnection, len(conns))
+	want := map[string]string{}
 	for i, c := range conns {
 		saved[i] = savedConnection{
 			Name: c.name, Kind: c.kind, Host: c.host, Port: c.port,
 			User: c.user, Password: c.password, Database: c.database, Options: c.options, SSH: c.ssh, ReadOnly: c.readOnly,
 		}
+		if c.password == "" {
+			continue
+		}
+		// Two connections with the same key but different passwords cannot share an
+		// item, so the later one keeps its password in the file.
+		key := secretKey(c)
+		if p, ok := want[key]; ok && p != c.password {
+			continue
+		}
+		want[key] = c.password
+		saved[i].Password, saved[i].Keychain = "", true
+	}
+	now := map[string]string{}
+	for key, password := range held {
+		now[key] = password
+	}
+	var kerr error
+	for key, password := range want {
+		if p, ok := held[key]; ok && p == password {
+			continue
+		}
+		if kerr = keyring.Set(keychainService, key, password); kerr != nil {
+			break
+		}
+		now[key] = password
+	}
+	if kerr != nil {
+		for i, c := range conns {
+			saved[i].Password, saved[i].Keychain = c.password, false
+		}
 	}
 	data, err := json.MarshalIndent(saved, "", "  ")
 	if err != nil {
-		return err
+		return now, err
 	}
-	return writeFileAtomic(path, append(data, '\n'))
+	if err := writeFileAtomic(path, append(data, '\n')); err != nil {
+		return now, err
+	}
+	if kerr != nil {
+		return now, keychainError{kerr}
+	}
+	for key := range now {
+		if _, ok := want[key]; ok {
+			continue
+		}
+		if err := keyring.Delete(keychainService, key); err == nil || errors.Is(err, keyring.ErrNotFound) {
+			delete(now, key)
+		}
+	}
+	return now, nil
 }
 
 // writeFileAtomic replaces the file at path with data in one step. The temporary file
@@ -106,7 +193,13 @@ func (m *model) persistConns() string {
 	if m.connsPath == "" {
 		return ""
 	}
-	if err := saveConnections(m.connsPath, m.conns); err != nil {
+	held, err := saveConnections(m.connsPath, m.conns, m.secrets)
+	m.secrets = held
+	var kerr keychainError
+	if errors.As(err, &kerr) {
+		return " (" + oneLine(err) + ")"
+	}
+	if err != nil {
 		return " (not saved: " + oneLine(err) + ")"
 	}
 	return ""
@@ -115,18 +208,30 @@ func (m *model) persistConns() string {
 // restoreConns loads the saved connections into the model. If the file cannot be read,
 // the model stops saving, so that it does not overwrite connections it could not load.
 func (m *model) restoreConns(path string) {
-	conns, err := loadConnections(path)
+	conns, held, err := loadConnections(path)
 	if err != nil {
 		m.flash, m.failed = "Connections will not be saved: "+oneLine(err), true
 		return
 	}
-	m.connsPath = path
-	m.conns = conns
+	m.connsPath, m.conns, m.secrets = path, conns, held
 	// Without its history, completion still works: it only stops remembering joins.
 	if joins, err := loadJoins(joinsPathBeside(path)); err == nil {
 		m.joins, m.joinsPath = joins, joinsPathBeside(path)
 	}
-	if len(conns) > 0 {
-		m.flash = "Loaded saved connections: press enter to connect"
+	if len(conns) == 0 {
+		return
+	}
+	m.flash = "Loaded saved connections: press enter to connect"
+	// A password that is not in the keychain yet, as in a file from before it was
+	// used, moves there now.
+	for _, c := range conns {
+		if _, ok := held[secretKey(c)]; c.password != "" && !ok {
+			if note := m.persistConns(); note != "" {
+				m.flash, m.failed = m.flash+note, true
+			} else {
+				m.flash = "Moved saved passwords into the keychain: press enter to connect"
+			}
+			return
+		}
 	}
 }
