@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"cubby/internal/sqltext"
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
@@ -10,6 +9,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 // cannedConnector answers each query whose text it knows with fixed rows, and any
@@ -68,74 +70,12 @@ func (r *cannedRows) Next(dest []driver.Value) error {
 }
 
 // cannedSession returns a session on cannedConnector, and what it gets asked.
-func cannedSession(t *testing.T, answers map[string][][]string) (*session, *[]string) {
+func cannedSession(t *testing.T, answers map[string][][]string) (*db.Session, *[]string) {
 	t.Helper()
 	asked := &[]string{}
-	s := newSession(sql.OpenDB(cannedConnector{answers: answers, asked: asked}))
+	s := db.NewSession(sql.OpenDB(cannedConnector{answers: answers, asked: asked}))
 	t.Cleanup(func() { s.Close() })
 	return s, asked
-}
-
-func TestOnlyPostgresWithoutADatabaseBrowsesDatabases(t *testing.T) {
-	cases := []struct {
-		c    connection
-		want bool
-	}{
-		{connection{kind: "Postgres"}, true},
-		{connection{kind: "Postgres", database: "shop"}, false},
-		{connection{kind: "MySQL"}, false},
-		{connection{kind: "MySQL", database: "shop"}, false},
-	}
-	for _, tc := range cases {
-		if got := browsesDatabases(tc.c); got != tc.want {
-			t.Errorf("%s %q: got %v", tc.c.kind, tc.c.database, got)
-		}
-		s, err := openConnection(tc.c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.databases != tc.want || s.database != "" {
-			t.Errorf("%s %q: session databases=%v database=%q", tc.c.kind, tc.c.database, s.databases, s.database)
-		}
-		s.Close()
-	}
-}
-
-// A database's session keeps everything of the connection but the database.
-func TestOpenDatabaseChangesOnlyTheDatabase(t *testing.T) {
-	c := connection{kind: "Postgres", host: "db", port: "5433", user: "me", password: "pw", options: "sslmode=disable", ssh: "jump", readOnly: true}
-	s, err := openDatabase(c, "my db?")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if !s.databases || s.database != "my db?" {
-		t.Fatalf("databases=%v database=%q", s.databases, s.database)
-	}
-	if s.tunnel == nil || s.tunnel.Dest != "jump" {
-		t.Fatalf("tunnel = %+v", s.tunnel)
-	}
-	if s.guard != sqltext.Postgres.ReadOnlySQL() {
-		t.Fatalf("guard = %q", s.guard)
-	}
-	named := c
-	named.database = "my db?"
-	_, dsn, err := connectionDSN(named)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"/my%20db%3F", "db:5433", "me:pw@", "sslmode=disable"} {
-		if !strings.Contains(dsn, want) {
-			t.Errorf("dsn %q lacks %q", dsn, want)
-		}
-	}
-	// Without a database, connect to postgres, not the one named after the user.
-	if _, dsn, err = connectionDSN(c); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(dsn, "db:5433/postgres?") {
-		t.Errorf("dsn %q does not name postgres", dsn)
-	}
 }
 
 func TestCatalogWithoutAPostgresDatabaseListsDatabases(t *testing.T) {
@@ -150,15 +90,15 @@ func TestCatalogWithoutAPostgresDatabaseListsDatabases(t *testing.T) {
 
 	// Without a database open, only the databases are listed.
 	base, asked := cannedSession(t, answers)
-	base.databases = true
-	cat, err := loadCatalog(context.Background(), base, sqltext.Postgres, "survey", "")
+	base.Databases = true
+	cat, err := db.LoadCatalog(context.Background(), base, sqltext.Postgres, "survey", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cat.browsing || !cat.databases || cat.schema != "" || len(cat.tables) != 0 {
+	if !cat.Browsing || !cat.Databases || cat.Schema != "" || len(cat.Tables) != 0 {
 		t.Fatalf("catalog = %+v", cat)
 	}
-	if got := fmt.Sprint(cat.schemas); got != "[platform postgres survey]" {
+	if got := fmt.Sprint(cat.Schemas); got != "[platform postgres survey]" {
 		t.Fatalf("databases = %s", got)
 	}
 	if got := fmt.Sprint(*asked); got != fmt.Sprint([]string{sqltext.ListDatabasesSQL}) {
@@ -167,52 +107,52 @@ func TestCatalogWithoutAPostgresDatabaseListsDatabases(t *testing.T) {
 
 	// On a database's session, its tables are listed under its row, other schemas
 	// qualified, and the first is read.
-	db, _ := cannedSession(t, answers)
-	db.databases, db.database = true, "survey"
-	cat, err = loadCatalog(context.Background(), db, sqltext.Postgres, "survey", "")
+	sess, _ := cannedSession(t, answers)
+	sess.Databases, sess.Database = true, "survey"
+	cat, err = db.LoadCatalog(context.Background(), sess, sqltext.Postgres, "survey", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cat.schema != "survey" || !cat.databases {
+	if cat.Schema != "survey" || !cat.Databases {
 		t.Fatalf("catalog = %+v", cat)
 	}
 	var names []string
-	for _, tb := range cat.tables {
-		names = append(names, tb.name)
+	for _, tb := range cat.Tables {
+		names = append(names, tb.Name)
 	}
 	if got := fmt.Sprint(names); got != "[answers questions audit.log]" {
 		t.Fatalf("tables = %s", got)
 	}
-	if !cat.tables[0].loaded {
+	if !cat.Tables[0].Loaded {
 		t.Fatal("the first table was not read")
 	}
 
 	// A database other than the session's lists no tables.
-	cat, err = loadCatalog(context.Background(), db, sqltext.Postgres, "platform", "")
-	if err != nil || cat.schema != "" || len(cat.tables) != 0 {
+	cat, err = db.LoadCatalog(context.Background(), sess, sqltext.Postgres, "platform", "")
+	if err != nil || cat.Schema != "" || len(cat.Tables) != 0 {
 		t.Fatalf("catalog = %+v, %v", cat, err)
 	}
 }
 
 // A Postgres connection that names its database lists that database's tables, as before.
 func TestCatalogWithANamedPostgresDatabaseIsUnchanged(t *testing.T) {
-	s, err := openConnection(connection{kind: "Postgres", database: "shop"})
+	s, err := db.OpenConnection(db.Connection{Kind: "Postgres", Database: "shop"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
-	if s.databases {
+	if s.Databases {
 		t.Fatal("a named database browses databases")
 	}
-	db, asked := cannedSession(t, map[string][][]string{
+	sess, asked := cannedSession(t, map[string][][]string{
 		sqltext.Postgres.DefaultSchemaSQL(): {{"public"}},
 		sqltext.Postgres.ListTablesSQL():    {{"public", "orders", "1"}},
 	})
-	cat, err := loadCatalog(context.Background(), db, sqltext.Postgres, "", "")
+	cat, err := db.LoadCatalog(context.Background(), sess, sqltext.Postgres, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cat.browsing || cat.databases || len(cat.tables) != 1 || cat.tables[0].name != "orders" {
+	if cat.Browsing || cat.Databases || len(cat.Tables) != 1 || cat.Tables[0].Name != "orders" {
 		t.Fatalf("catalog = %+v", cat)
 	}
 	if slices.Contains(*asked, sqltext.ListDatabasesSQL) {
@@ -225,13 +165,13 @@ func TestCatalogWithANamedPostgresDatabaseIsUnchanged(t *testing.T) {
 func offlineDatabases(t *testing.T) *model {
 	t.Helper()
 	m := offline(t, 120, 30)
-	m.conns[0].database = ""
+	m.conns[0].Database = ""
 	m.browsing, m.databases, m.schemas, m.schema = true, true, []string{"platform", "postgres", "survey"}, "survey"
-	m.tables[0].schema, m.tables[0].name, m.tables[0].qualified = "audit", "audit.invoices", true
+	m.tables[0].Schema, m.tables[0].Name, m.tables[0].Qualified = "audit", "audit.invoices", true
 	base, _ := cannedSession(t, nil)
 	opened, _ := cannedSession(t, nil)
-	base.databases, opened.databases, opened.database = true, true, "survey"
-	m.conns[0].db, m.conns[0].opened, m.db = base, opened, opened
+	base.Databases, opened.Databases, opened.Database = true, true, "survey"
+	m.conns[0].DB, m.conns[0].Opened, m.db = base, opened, opened
 	m.focus, m.sideCursor = focusSidebar, 0
 	return m
 }
@@ -258,12 +198,12 @@ func TestDatabaseRowsListTablesOfEverySchema(t *testing.T) {
 	}
 
 	// Closing the open database ends its session, so queries run on the connection's own.
-	opened := m.conns[0].opened
+	opened := m.conns[0].Opened
 	press(m, "enter")
-	if m.schema != "" || len(m.tables) != 0 || m.conns[0].opened != nil || m.db != m.conns[0].db {
-		t.Fatalf("schema=%q tables=%d opened=%v", m.schema, len(m.tables), m.conns[0].opened)
+	if m.schema != "" || len(m.tables) != 0 || m.conns[0].Opened != nil || m.db != m.conns[0].DB {
+		t.Fatalf("schema=%q tables=%d opened=%v", m.schema, len(m.tables), m.conns[0].Opened)
 	}
-	if err := opened.db.Ping(); err == nil || !strings.Contains(err.Error(), "closed") {
+	if err := opened.DB.Ping(); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("the database's session stayed open: %v", err)
 	}
 	view = m.View()
@@ -278,10 +218,10 @@ func TestDatabaseRowsListTablesOfEverySchema(t *testing.T) {
 
 func TestDatabaseStaysOpenInATransaction(t *testing.T) {
 	m := offlineDatabases(t)
-	m.db.inTx = true
+	m.db.NoteTx(sqltext.Postgres, "BEGIN")
 	m.selectSchemaRow(2)
 	press(m, "enter")
-	if m.schema != "survey" || m.conns[0].opened == nil || !strings.Contains(m.flash, "before changing database") {
+	if m.schema != "survey" || m.conns[0].Opened == nil || !strings.Contains(m.flash, "before changing database") {
 		t.Fatalf("schema=%q flash=%q", m.schema, m.flash)
 	}
 	m.selectSchemaRow(0)

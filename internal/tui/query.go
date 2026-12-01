@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"cubby/internal/sqltext"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,11 +9,19 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
+
+type queryDoneMsg struct {
+	id      int
+	results []db.QueryResult
+}
 
 // scriptResult is what one statement of a run left to show.
 type scriptResult struct {
-	grid   grid
+	grid   db.Grid
 	msg    string
 	failed bool
 	short  string // a few words for the row that lists the results
@@ -124,10 +131,10 @@ func (m *model) startQuery(text string) tea.Cmd {
 	id := m.querySeq
 	ctx, cancel := context.WithCancel(context.Background())
 	m.running, m.cancelled, m.cancel = true, false, cancel
-	db, d := m.db, m.dialect()
+	sess, d := m.db, m.dialect()
 	stmts := d.SplitStatements(text)
 	return func() tea.Msg {
-		return queryDoneMsg{id: id, results: executeScript(ctx, db, d, stmts)}
+		return queryDoneMsg{id: id, results: db.ExecuteScript(ctx, sess, d, stmts)}
 	}
 }
 
@@ -141,12 +148,12 @@ func (m *model) finishQuery(msg queryDoneMsg) tea.Cmd {
 	wrote, failedAt := false, -1
 	for i, r := range msg.results {
 		m.results[i] = m.describeResult(r)
-		wrote = wrote || r.wrote
-		if r.err != nil {
+		wrote = wrote || r.Wrote
+		if r.Err != nil {
 			failedAt = i
 		}
 	}
-	inTx := m.db != nil && m.db.inTransaction()
+	inTx := m.db != nil && m.db.InTransaction()
 	if failedAt >= 0 && len(m.results) > 1 {
 		f := &m.results[failedAt]
 		f.msg = fmt.Sprintf("Statement %d of %d: %s", failedAt+1, len(m.results), f.msg)
@@ -174,34 +181,34 @@ func (m *model) finishQuery(msg queryDoneMsg) tea.Cmd {
 }
 
 // describeResult turns what a statement returned into what the UI shows.
-func (m *model) describeResult(r queryResult) scriptResult {
-	out := scriptResult{grid: grid{headers: r.headers, rows: r.rows, capped: r.truncated, types: r.types}, failed: r.err != nil, sql: r.sql, text: r.text}
+func (m *model) describeResult(r db.QueryResult) scriptResult {
+	out := scriptResult{grid: db.Grid{Headers: r.Headers, Rows: r.Rows, Capped: r.Truncated, Types: r.Types}, failed: r.Err != nil, sql: r.SQL, text: r.Text}
 	// Postgres allows SELECT FROM t, which has rows without columns: there is nothing to draw.
-	if len(r.headers) == 0 {
-		out.grid.rows = nil
+	if len(r.Headers) == 0 {
+		out.grid.Rows = nil
 	}
-	took := r.elapsed.Round(time.Microsecond)
+	took := r.Elapsed.Round(time.Microsecond)
 	switch {
-	case r.skipped:
+	case r.Skipped:
 		out.short = "not run"
-	case r.err != nil && m.cancelled && m.dialect() == sqltext.MySQL:
+	case r.Err != nil && m.cancelled && m.dialect() == sqltext.MySQL:
 		// The driver only closes the connection: MySQL finishes the statement anyway.
 		out.msg, out.short = "Stopped waiting: the server may still finish this statement", "stopped"
-	case r.err != nil && m.cancelled:
+	case r.Err != nil && m.cancelled:
 		out.msg, out.short = "Query cancelled", "cancelled"
-	case r.err != nil:
-		out.msg, out.short = oneLine(r.err), "error"
-	case r.wrote && r.headers == nil && m.dialect().IsTxControl(r.sql):
+	case r.Err != nil:
+		out.msg, out.short = oneLine(r.Err), "error"
+	case r.Wrote && r.Headers == nil && m.dialect().IsTxControl(r.SQL):
 		out.msg, out.short = fmt.Sprintf("OK in %s", took), "OK"
-	case r.wrote && r.headers == nil:
-		out.msg = fmt.Sprintf("OK: %d row(s) affected in %s", r.affected, took)
-		out.short = fmt.Sprintf("%d affected", r.affected)
-	case r.truncated:
-		out.msg = fmt.Sprintf("Showing first %d rows in %s: more rows exist", maxRows, took)
-		out.short = fmt.Sprintf("%d+ rows", maxRows)
+	case r.Wrote && r.Headers == nil:
+		out.msg = fmt.Sprintf("OK: %d row(s) affected in %s", r.Affected, took)
+		out.short = fmt.Sprintf("%d affected", r.Affected)
+	case r.Truncated:
+		out.msg = fmt.Sprintf("Showing first %d rows in %s: more rows exist", db.MaxRows, took)
+		out.short = fmt.Sprintf("%d+ rows", db.MaxRows)
 	default:
-		out.msg = fmt.Sprintf("%d row(s) in %s", len(r.rows), took)
-		out.short = fmt.Sprintf("%d rows", len(r.rows))
+		out.msg = fmt.Sprintf("%d row(s) in %s", len(r.Rows), took)
+		out.short = fmt.Sprintf("%d rows", len(r.Rows))
 	}
 	return out
 }
@@ -212,7 +219,7 @@ func (m *model) firstResultToShow(failedAt int) int {
 	if failedAt >= 0 {
 		return failedAt
 	}
-	if i := slices.IndexFunc(m.results, func(r scriptResult) bool { return len(r.grid.headers) > 0 }); i >= 0 {
+	if i := slices.IndexFunc(m.results, func(r scriptResult) bool { return len(r.grid.Headers) > 0 }); i >= 0 {
 		return i
 	}
 	return max(len(m.results)-1, 0)
@@ -290,7 +297,7 @@ func (m *model) viewConfirm() string {
 			break
 		}
 		// A schema's name comes from the server, so it could hold escape sequences.
-		lines = append(lines, fg.Render(clip(cleanCell(l), width)))
+		lines = append(lines, fg.Render(clip(sqltext.Printable(l), width)))
 	}
 	lines = append(lines, "",
 		lipgloss.NewStyle().Foreground(cGreen).Bold(true).Render("enter")+muted.Render(" run      ")+

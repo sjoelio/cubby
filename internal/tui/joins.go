@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"cubby/internal/db"
 )
 
 // joinLink is what is remembered of an accepted join: the table it starts from, and
@@ -17,9 +19,9 @@ type joinLink struct {
 	from, to string
 }
 
-func newJoinLink(from *dbTable, schema, base string, toColumns, fromColumns []string) joinLink {
+func newJoinLink(from *db.Table, schema, base string, toColumns, fromColumns []string) joinLink {
 	return joinLink{
-		from: strings.ToLower(from.schema + "." + from.base),
+		from: strings.ToLower(from.Schema + "." + from.Base),
 		to:   strings.ToLower(fmt.Sprintf("%s.%s(%s)=(%s)", schema, base, strings.Join(toColumns, ","), strings.Join(fromColumns, ","))),
 	}
 }
@@ -59,7 +61,7 @@ func (m *model) joinHistory() joinHistory {
 	if m.activeConn < 0 || m.activeConn >= len(m.conns) {
 		return nil
 	}
-	return m.joins[m.conns[m.activeConn].name]
+	return m.joins[m.conns[m.activeConn].Name]
 }
 
 // rememberJoin puts an accepted join first in the open connection's history, and
@@ -71,7 +73,7 @@ func (m *model) rememberJoin(l joinLink) {
 	if m.joins == nil {
 		m.joins = map[string]joinHistory{}
 	}
-	name := m.conns[m.activeConn].name
+	name := m.conns[m.activeConn].Name
 	if m.joins[name] == nil {
 		m.joins[name] = joinHistory{}
 	}

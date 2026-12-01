@@ -19,7 +19,7 @@ func TestFormSavesSSH(t *testing.T) {
 	}
 	reopened := newModel()
 	reopened.restoreConns(path)
-	if len(reopened.conns) != 1 || reopened.conns[0].ssh != "me@bastion" {
+	if len(reopened.conns) != 1 || reopened.conns[0].SSH != "me@bastion" {
 		t.Fatalf("conns %+v", reopened.conns)
 	}
 }

@@ -3,6 +3,8 @@ package tui
 import (
 	"strings"
 	"testing"
+
+	"cubby/internal/db"
 )
 
 // withOrderKey gives the offline tables the key orders.user_id -> users.id, and puts
@@ -10,9 +12,9 @@ import (
 func withOrderKey(t *testing.T, at int) *model {
 	t.Helper()
 	m := offline(t, 160, 30)
-	key := foreignKey{schema: "public", table: "orders", columns: []string{"user_id"}, refSchema: "public", refTable: "users", refColumns: []string{"id"}}
-	m.tables[1].foreignKeys = []foreignKey{key}
-	m.tables[2].foreignKeys = []foreignKey{key}
+	key := db.ForeignKey{Schema: "public", Table: "orders", Columns: []string{"user_id"}, RefSchema: "public", RefTable: "users", RefColumns: []string{"id"}}
+	m.tables[1].ForeignKeys = []db.ForeignKey{key}
+	m.tables[2].ForeignKeys = []db.ForeignKey{key}
 	m.tableIdx, m.tab, m.rowCursor, m.colCursor = 1, 0, at, 1
 	return m
 }
@@ -23,10 +25,10 @@ func TestFollowingAKeyLandsOnTheReferencedRow(t *testing.T) {
 		t.Fatalf("status %q", s)
 	}
 	press(m, "o")
-	if m.failed || m.table().name != "users" || m.tab != 0 {
-		t.Fatalf("table %s tab %d: %s", m.table().name, m.tab, m.flash)
+	if m.failed || m.table().Name != "users" || m.tab != 0 {
+		t.Fatalf("table %s tab %d: %s", m.table().Name, m.tab, m.flash)
 	}
-	if got := m.table().rows[m.rowCursor].cells[0]; got != "2" || m.colCursor != 0 {
+	if got := m.table().Rows[m.rowCursor].Cells[0]; got != "2" || m.colCursor != 0 {
 		t.Fatalf("row %s, column %d", got, m.colCursor)
 	}
 	if it := m.sideItems()[m.sideCursor]; it.table != 2 {
@@ -37,17 +39,17 @@ func TestFollowingAKeyLandsOnTheReferencedRow(t *testing.T) {
 		t.Fatalf("status %q", s)
 	}
 	press(m, "o")
-	if !strings.Contains(m.flash, "Not a foreign key") || m.table().name != "users" {
-		t.Fatalf("flash %q on %s", m.flash, m.table().name)
+	if !strings.Contains(m.flash, "Not a foreign key") || m.table().Name != "users" {
+		t.Fatalf("flash %q on %s", m.flash, m.table().Name)
 	}
 }
 
 func TestFollowingAKeyFollowsAnUnsavedEdit(t *testing.T) {
 	m := withOrderKey(t, 0)
-	m.tables[1].rows[0].cells[1] = "7"
+	m.tables[1].Rows[0].Cells[1] = "7"
 	press(m, "o")
-	if got := m.table().rows[m.rowCursor].cells[0]; m.table().name != "users" || got != "7" {
-		t.Fatalf("%s row %s: %s", m.table().name, got, m.flash)
+	if got := m.table().Rows[m.rowCursor].Cells[0]; m.table().Name != "users" || got != "7" {
+		t.Fatalf("%s row %s: %s", m.table().Name, got, m.flash)
 	}
 }
 
@@ -70,13 +72,13 @@ func TestFollowingAKeyThatFindsNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := withOrderKey(t, 0)
-			m.tables[1].rows[0].cells[1] = tc.value
+			m.tables[1].Rows[0].Cells[1] = tc.value
 			press(m, "o")
 			if !strings.Contains(m.flash, tc.flash) {
 				t.Fatalf("flash %q, want %q", m.flash, tc.flash)
 			}
-			if got := m.table().name == "users"; got != tc.moves {
-				t.Fatalf("on %s", m.table().name)
+			if got := m.table().Name == "users"; got != tc.moves {
+				t.Fatalf("on %s", m.table().Name)
 			}
 		})
 	}
@@ -84,14 +86,14 @@ func TestFollowingAKeyThatFindsNothing(t *testing.T) {
 
 func TestFollowingAKeyToATableNotListed(t *testing.T) {
 	m := withOrderKey(t, 0)
-	m.tables[1].foreignKeys[0].refSchema = "crm"
+	m.tables[1].ForeignKeys[0].RefSchema = "crm"
 	press(m, "o")
-	if !m.failed || !strings.Contains(m.flash, "users is not listed") || m.table().name != "orders" {
-		t.Fatalf("flash %q on %s", m.flash, m.table().name)
+	if !m.failed || !strings.Contains(m.flash, "users is not listed") || m.table().Name != "orders" {
+		t.Fatalf("flash %q on %s", m.flash, m.table().Name)
 	}
 	m = withOrderKey(t, 0)
 	m.browsing, m.schemas, m.schema = true, []string{"crm", "public"}, "public"
-	m.tables[1].foreignKeys[0].refSchema = "crm"
+	m.tables[1].ForeignKeys[0].RefSchema = "crm"
 	press(m, "o")
 	if !strings.Contains(m.flash, "in schema crm") {
 		t.Fatalf("flash %q", m.flash)
@@ -104,13 +106,13 @@ func TestFollowingACompositeKeyMatchesEveryColumn(t *testing.T) {
 		return []string{[]string{"1", "1", "2", "2"}[i], []string{"1", "2", "1", "2"}[i], "3"}
 	})
 	notes := fixtureTable("notes", []string{"id", "order_id", "line"}, 1, func(int) []string { return []string{"1", "2", "1"} })
-	key := foreignKey{schema: "public", table: "notes", columns: []string{"order_id", "line"}, refSchema: "public", refTable: "lines", refColumns: []string{"order_id", "line"}}
-	notes.foreignKeys = []foreignKey{key}
+	key := db.ForeignKey{Schema: "public", Table: "notes", Columns: []string{"order_id", "line"}, RefSchema: "public", RefTable: "lines", RefColumns: []string{"order_id", "line"}}
+	notes.ForeignKeys = []db.ForeignKey{key}
 	m.tables = append(m.tables, lines, notes)
 	m.tableIdx, m.colCursor = 4, 2
 	press(m, "o")
 	if m.table() != lines || m.rowCursor != 2 || m.colCursor != 0 {
-		t.Fatalf("%s row %d column %d: %s", m.table().name, m.rowCursor, m.colCursor, m.flash)
+		t.Fatalf("%s row %d column %d: %s", m.table().Name, m.rowCursor, m.colCursor, m.flash)
 	}
 }
 
@@ -124,15 +126,15 @@ func TestBackReturnsToWhereTheKeyWasFollowed(t *testing.T) {
 		t.Fatalf("status %q", s)
 	}
 	press(m, "O")
-	if m.table().name != "orders" || m.rowCursor != 11 || m.colCursor != 1 || m.tab != 0 {
-		t.Fatalf("%s row %d column %d tab %d: %s", m.table().name, m.rowCursor, m.colCursor, m.tab, m.flash)
+	if m.table().Name != "orders" || m.rowCursor != 11 || m.colCursor != 1 || m.tab != 0 {
+		t.Fatalf("%s row %d column %d tab %d: %s", m.table().Name, m.rowCursor, m.colCursor, m.tab, m.flash)
 	}
 	if it := m.sideItems()[m.sideCursor]; it.table != 1 {
 		t.Fatalf("sidebar on %+v", it)
 	}
 	press(m, "O")
-	if !strings.Contains(m.flash, "Nothing to go back to") || m.table().name != "orders" {
-		t.Fatalf("flash %q on %s", m.flash, m.table().name)
+	if !strings.Contains(m.flash, "Nothing to go back to") || m.table().Name != "orders" {
+		t.Fatalf("flash %q on %s", m.flash, m.table().Name)
 	}
 }
 
@@ -142,12 +144,12 @@ func TestBackRetracesSeveralJumps(t *testing.T) {
 	m.tableIdx, m.rowCursor, m.colCursor = 1, 4, 1
 	press(m, "o") // from order 5 to user 5
 	press(m, "O")
-	if m.table().name != "orders" || m.rowCursor != 4 {
-		t.Fatalf("%s row %d", m.table().name, m.rowCursor)
+	if m.table().Name != "orders" || m.rowCursor != 4 {
+		t.Fatalf("%s row %d", m.table().Name, m.rowCursor)
 	}
 	press(m, "O")
-	if m.table().name != "orders" || m.rowCursor != 11 || len(m.jumps) != 0 {
-		t.Fatalf("%s row %d, %d left", m.table().name, m.rowCursor, len(m.jumps))
+	if m.table().Name != "orders" || m.rowCursor != 11 || len(m.jumps) != 0 {
+		t.Fatalf("%s row %d, %d left", m.table().Name, m.rowCursor, len(m.jumps))
 	}
 }
 
@@ -155,9 +157,9 @@ func TestBackFindsTheRowByItsKeyAfterARowMoved(t *testing.T) {
 	m := withOrderKey(t, 11)
 	press(m, "o")
 	orders := m.tables[1]
-	orders.rows = orders.rows[1:] // as if order 1 was deleted and the table reread
+	orders.Rows = orders.Rows[1:] // as if order 1 was deleted and the table reread
 	press(m, "O")
-	if got := orders.rows[m.rowCursor].cells[0]; got != "12" {
+	if got := orders.Rows[m.rowCursor].Cells[0]; got != "12" {
 		t.Fatalf("on order %s", got)
 	}
 }
@@ -165,7 +167,7 @@ func TestBackFindsTheRowByItsKeyAfterARowMoved(t *testing.T) {
 func TestBackToATableNoLongerListed(t *testing.T) {
 	m := withOrderKey(t, 11)
 	press(m, "o")
-	m.tables = []*dbTable{m.tables[0], m.tables[2]}
+	m.tables = []*db.Table{m.tables[0], m.tables[2]}
 	m.tableIdx = 1
 	press(m, "O")
 	if !m.failed || !strings.Contains(m.flash, "orders is no longer listed") || len(m.jumps) != 0 {

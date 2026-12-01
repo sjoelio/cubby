@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"cubby/internal/sqltext"
 	"fmt"
 	"regexp"
 	"slices"
@@ -14,6 +13,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 const (
@@ -36,33 +38,9 @@ type completionSet struct {
 	prefix     string // the text before the cursor that accepting replaces
 	tail       string // the text after the cursor that accepting replaces
 	items      []suggestion
-	spaceAfter bool       // nothing follows on the line, so a keyword can bring its space
-	need       []*dbTable // tables in the statement whose columns are not read yet
-	needKeys   []*dbTable // tables in the statement whose foreign keys are not read yet
-}
-
-// foreignKey links columns of one table to those of another, in matching order.
-type foreignKey struct {
-	schema, table       string
-	columns             []string
-	refSchema, refTable string
-	refColumns          []string
-}
-
-// foreignKeysFrom groups the rows of ForeignKeysSQL into keys.
-func foreignKeysFrom(data [][]string) []foreignKey {
-	var keys []foreignKey
-	var last [3]string
-	for _, r := range data {
-		if id := [3]string{r[1], r[2], r[0]}; len(keys) == 0 || id != last {
-			keys = append(keys, foreignKey{schema: r[1], table: r[2], refSchema: r[4], refTable: r[5]})
-			last = id
-		}
-		k := &keys[len(keys)-1]
-		k.columns = append(k.columns, r[3])
-		k.refColumns = append(k.refColumns, r[6])
-	}
-	return keys
+	spaceAfter bool        // nothing follows on the line, so a keyword can bring its space
+	need       []*db.Table // tables in the statement whose columns are not read yet
+	needKeys   []*db.Table // tables in the statement whose foreign keys are not read yet
 }
 
 var plainIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -85,19 +63,11 @@ func nameText(d sqltext.Dialect, name string, quoted bool) string {
 }
 
 // completionText is the text to insert for a table.
-func (t *dbTable) completionText(quoted bool) string {
-	if t.qualified {
-		return nameText(t.d, t.schema, quoted) + "." + nameText(t.d, t.base, quoted)
+func completionText(t *db.Table, quoted bool) string {
+	if t.Qualified {
+		return nameText(t.Dialect, t.Schema, quoted) + "." + nameText(t.Dialect, t.Base, quoted)
 	}
-	return nameText(t.d, t.base, quoted)
-}
-
-// knownColumns returns the columns of a table, opened or not.
-func (t *dbTable) knownColumns() []string {
-	if t.loaded {
-		return t.columns
-	}
-	return t.listedColumns
+	return nameText(t.Dialect, t.Base, quoted)
 }
 
 // How well a typed word matches a name, best first.
@@ -329,13 +299,13 @@ func inCase(s *sqltext.Scan, toks []sqltext.Token) bool {
 
 // findTable returns the table a name refers to. Without a schema, the session's
 // default schema wins.
-func findTable(tables []*dbTable, schema, name string) *dbTable {
-	var other *dbTable
+func findTable(tables []*db.Table, schema, name string) *db.Table {
+	var other *db.Table
 	for _, t := range tables {
-		if !strings.EqualFold(t.base, name) || (schema != "" && !strings.EqualFold(t.schema, schema)) {
+		if !strings.EqualFold(t.Base, name) || (schema != "" && !strings.EqualFold(t.Schema, schema)) {
 			continue
 		}
-		if !t.qualified {
+		if !t.Qualified {
 			return t
 		}
 		if other == nil {
@@ -347,7 +317,7 @@ func findTable(tables []*dbTable, schema, name string) *dbTable {
 
 // qualifierTable resolves what comes before a dot: an alias or a table in the
 // statement, or else a table anywhere.
-func qualifierTable(parts []string, refs []sqltext.TableRef, tables []*dbTable) *dbTable {
+func qualifierTable(parts []string, refs []sqltext.TableRef, tables []*db.Table) *db.Table {
 	name := parts[len(parts)-1]
 	if len(parts) > 1 {
 		return findTable(tables, parts[len(parts)-2], name)
@@ -369,9 +339,9 @@ func qualifierTable(parts []string, refs []sqltext.TableRef, tables []*dbTable) 
 // cursor, each with the join's condition: first the tables they point to, then those
 // that point to them. A table already in the query is left out, except that a table
 // can join itself once.
-func (sp spot) joinCandidates(tables []*dbTable, d sqltext.Dialect, history joinHistory, lower string, quoted, lowerWords bool) []candidate {
+func (sp spot) joinCandidates(tables []*db.Table, d sqltext.Dialect, history joinHistory, lower string, quoted, lowerWords bool) []candidate {
 	taken := map[string]bool{} // the names that a new table cannot go by
-	uses := map[*dbTable]int{}
+	uses := map[*db.Table]int{}
 	for _, r := range sp.scopeRefs {
 		taken[r.GoesBy()] = true
 		if t := findTable(tables, r.Schema, r.Name); t != nil {
@@ -379,29 +349,29 @@ func (sp spot) joinCandidates(tables []*dbTable, d sqltext.Dialect, history join
 		}
 	}
 	var cs []candidate
-	add := func(r sqltext.TableRef, from *dbTable, schema, base string, toColumns, fromColumns []string) {
+	add := func(r sqltext.TableRef, from *db.Table, schema, base string, toColumns, fromColumns []string) {
 		to := findTable(tables, schema, base)
 		if to == nil { // Listed nowhere, as for a key to another MySQL database.
-			to = &dbTable{d: d, schema: schema, base: base, qualified: true}
+			to = &db.Table{Dialect: d, Schema: schema, Base: base, Qualified: true}
 		}
 		if uses[to] > 0 && (to != from || uses[to] > 1) {
 			return
 		}
-		rank := bestMatch(matchName(lower, to.base), matchName(lower, to.name))
+		rank := bestMatch(matchName(lower, to.Base), matchName(lower, to.Name))
 		if rank == matchNone {
 			return
 		}
-		text, toName := to.completionText(quoted), identText(d, to.base)
-		if taken[strings.ToLower(to.base)] {
-			alias := to.base + "2"
+		text, toName := completionText(to, quoted), identText(d, to.Base)
+		if taken[strings.ToLower(to.Base)] {
+			alias := to.Base + "2"
 			for n := 3; taken[strings.ToLower(alias)]; n++ {
-				alias = fmt.Sprintf("%s%d", to.base, n)
+				alias = fmt.Sprintf("%s%d", to.Base, n)
 			}
 			toName = identText(d, alias)
 			text += " " + toName
 		}
 		text += " " + onCondition(d, lowerWords, toName, r, from, toColumns, fromColumns)
-		link := newJoinLink(from, to.schema, to.base, toColumns, fromColumns)
+		link := newJoinLink(from, to.Schema, to.Base, toColumns, fromColumns)
 		cs = append(cs, candidate{suggestion{text, kindJoin, &link}, rank})
 	}
 	eachLink(sp.joinFrom, tables, add)
@@ -411,7 +381,7 @@ func (sp spot) joinCandidates(tables []*dbTable, d sqltext.Dialect, history join
 // conditionCandidates offers the condition of a join whose table is written but not
 // yet linked. The word being typed can be the table's alias, which comes first, or
 // the start of ON. The alias stays as typed: quoting it could change its meaning.
-func (sp spot) conditionCandidates(tables []*dbTable, d sqltext.Dialect, history joinHistory, word string, quoted, lowerWords bool) []candidate {
+func (sp spot) conditionCandidates(tables []*db.Table, d sqltext.Dialect, history joinHistory, word string, quoted, lowerWords bool) []candidate {
 	joined := *sp.joined
 	to := findTable(tables, joined.Schema, joined.Name)
 	if to == nil {
@@ -434,7 +404,7 @@ func (sp spot) conditionCandidates(tables []*dbTable, d sqltext.Dialect, history
 	}
 	name := joined.AliasSQL
 	if name == "" {
-		name = identText(d, to.base)
+		name = identText(d, to.Base)
 	}
 	typesOn := !quoted && !sp.joinedAs && strings.HasPrefix("on", lower) && !taken[joined.GoesBy()]
 	onLower := lowerWords
@@ -442,11 +412,11 @@ func (sp spot) conditionCandidates(tables []*dbTable, d sqltext.Dialect, history
 		onLower = word == lower
 	}
 	var aliased, plain []candidate
-	eachLink(sp.joinFrom[:len(sp.joinFrom)-1], tables, func(r sqltext.TableRef, from *dbTable, schema, base string, toColumns, fromColumns []string) {
+	eachLink(sp.joinFrom[:len(sp.joinFrom)-1], tables, func(r sqltext.TableRef, from *db.Table, schema, base string, toColumns, fromColumns []string) {
 		if findTable(tables, schema, base) != to {
 			return
 		}
-		link := newJoinLink(from, to.schema, to.base, toColumns, fromColumns)
+		link := newJoinLink(from, to.Schema, to.Base, toColumns, fromColumns)
 		if typesAlias {
 			text := alias + " " + onCondition(d, lowerWords, alias, r, from, toColumns, fromColumns)
 			aliased = append(aliased, candidate{suggestion{text, kindJoin, &link}, matchPrefix})
@@ -462,19 +432,19 @@ func (sp spot) conditionCandidates(tables []*dbTable, d sqltext.Dialect, history
 // eachLink calls visit for each foreign key of the tables in refs, with the other
 // table's name and the columns on either side: first the keys those tables hold, then
 // the keys that point to them.
-func eachLink(refs []sqltext.TableRef, tables []*dbTable, visit func(r sqltext.TableRef, from *dbTable, schema, base string, toColumns, fromColumns []string)) {
+func eachLink(refs []sqltext.TableRef, tables []*db.Table, visit func(r sqltext.TableRef, from *db.Table, schema, base string, toColumns, fromColumns []string)) {
 	for _, pointing := range []bool{true, false} {
 		for _, r := range refs {
 			from := findTable(tables, r.Schema, r.Name)
 			if from == nil {
 				continue
 			}
-			for _, k := range from.foreignKeys {
+			for _, k := range from.ForeignKeys {
 				switch {
-				case pointing && strings.EqualFold(k.schema, from.schema) && strings.EqualFold(k.table, from.base):
-					visit(r, from, k.refSchema, k.refTable, k.refColumns, k.columns)
-				case !pointing && strings.EqualFold(k.refSchema, from.schema) && strings.EqualFold(k.refTable, from.base):
-					visit(r, from, k.schema, k.table, k.columns, k.refColumns)
+				case pointing && strings.EqualFold(k.Schema, from.Schema) && strings.EqualFold(k.Table, from.Base):
+					visit(r, from, k.RefSchema, k.RefTable, k.RefColumns, k.Columns)
+				case !pointing && strings.EqualFold(k.RefSchema, from.Schema) && strings.EqualFold(k.RefTable, from.Base):
+					visit(r, from, k.Schema, k.Table, k.Columns, k.RefColumns)
 				}
 			}
 		}
@@ -482,14 +452,14 @@ func eachLink(refs []sqltext.TableRef, tables []*dbTable, visit func(r sqltext.T
 }
 
 // onCondition writes ON and the condition that links a table going by toName to r.
-func onCondition(d sqltext.Dialect, lowerWords bool, toName string, r sqltext.TableRef, from *dbTable, toColumns, fromColumns []string) string {
+func onCondition(d sqltext.Dialect, lowerWords bool, toName string, r sqltext.TableRef, from *db.Table, toColumns, fromColumns []string) string {
 	on, and := "ON", "AND"
 	if lowerWords {
 		on, and = "on", "and"
 	}
 	fromName := r.AliasSQL
 	if fromName == "" {
-		fromName = identText(d, from.base)
+		fromName = identText(d, from.Base)
 	}
 	pairs := make([]string, len(toColumns))
 	for i := range toColumns {
@@ -500,12 +470,12 @@ func onCondition(d sqltext.Dialect, lowerWords bool, toName string, r sqltext.Ta
 
 // completions returns what could replace the word being typed. before and after
 // are the query text on each side of the cursor.
-func completions(before, after string, tables []*dbTable, d sqltext.Dialect) completionSet {
+func completions(before, after string, tables []*db.Table, d sqltext.Dialect) completionSet {
 	return completionsWith(before, after, tables, d, nil)
 }
 
 // completionsWith is completions with the joins accepted before, which come first.
-func completionsWith(before, after string, tables []*dbTable, d sqltext.Dialect, history joinHistory) completionSet {
+func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect, history joinHistory) completionSet {
 	var out completionSet
 	toks, end, openAt := d.Lex(before)
 	var word string // the typed part of the name, without its quote
@@ -563,32 +533,32 @@ func completionsWith(before, after string, tables []*dbTable, d sqltext.Dialect,
 	sp := spotAt(sqltext.NewScan(slices.Concat(toks, afterToks), len(toks), d))
 
 	// The columns of every table in the statement are read before they are asked for.
-	var resolved []*dbTable
+	var resolved []*db.Table
 	for _, r := range sp.refs {
 		if t := findTable(tables, r.Schema, r.Name); t != nil && !slices.Contains(resolved, t) {
 			resolved = append(resolved, t)
 		}
 	}
-	var named *dbTable // what a qualifier refers to
+	var named *db.Table // what a qualifier refers to
 	if qualifier != nil {
 		named = qualifierTable(qualifier, sp.refs, tables)
 	}
 	for _, t := range append(slices.Clone(resolved), named) {
-		if t != nil && !t.loaded && !t.columnsAsked && !slices.Contains(out.need, t) {
+		if t != nil && !t.Loaded && !t.ColumnsAsked && !slices.Contains(out.need, t) {
 			out.need = append(out.need, t)
 		}
 	}
 	for _, t := range resolved {
-		if !t.keysAsked {
+		if !t.KeysAsked {
 			out.needKeys = append(out.needKeys, t)
 		}
 	}
 
 	lower := strings.ToLower(word)
-	columnsOf := func(ts ...*dbTable) []candidate {
+	columnsOf := func(ts ...*db.Table) []candidate {
 		var cs []candidate
 		for _, t := range ts {
-			for _, c := range t.knownColumns() {
+			for _, c := range t.KnownColumns() {
 				if rank := matchName(lower, c); rank != matchNone {
 					cs = append(cs, candidate{suggestion{text: nameText(d, c, quoted), kind: kindColumn}, rank})
 				}
@@ -599,8 +569,8 @@ func completionsWith(before, after string, tables []*dbTable, d sqltext.Dialect,
 	matchingTables := func() []candidate {
 		var cs []candidate
 		for _, t := range tables {
-			if rank := bestMatch(matchName(lower, t.base), matchName(lower, t.name)); rank != matchNone {
-				cs = append(cs, candidate{suggestion{text: t.completionText(quoted), kind: kindTable}, rank})
+			if rank := bestMatch(matchName(lower, t.Base), matchName(lower, t.Name)); rank != matchNone {
+				cs = append(cs, candidate{suggestion{text: completionText(t, quoted), kind: kindTable}, rank})
 			}
 		}
 		return cs
@@ -608,11 +578,11 @@ func completionsWith(before, after string, tables []*dbTable, d sqltext.Dialect,
 	tablesInSchema := func(schema string) []candidate {
 		var cs []candidate
 		for _, t := range tables {
-			if !strings.EqualFold(t.schema, schema) {
+			if !strings.EqualFold(t.Schema, schema) {
 				continue
 			}
-			if rank := matchName(lower, t.base); rank != matchNone {
-				cs = append(cs, candidate{suggestion{text: nameText(d, t.base, quoted), kind: kindTable}, rank})
+			if rank := matchName(lower, t.Base); rank != matchNone {
+				cs = append(cs, candidate{suggestion{text: nameText(d, t.Base, quoted), kind: kindTable}, rank})
 			}
 		}
 		return cs
@@ -790,7 +760,7 @@ func (m *model) absorbAddedSpace(msg tea.KeyMsg) (tea.KeyMsg, bool) {
 
 // columnsMsg carries columns read for completion.
 type columnsMsg struct {
-	columns map[*dbTable][]string
+	columns map[*db.Table][]string
 }
 
 // fetchColumns reads the columns of tables the statement names, once per table.
@@ -802,25 +772,25 @@ func (m *model) fetchColumns() tea.Cmd {
 		return nil
 	}
 	type target struct {
-		table               *dbTable
+		table               *db.Table
 		query, schema, base string
 	}
 	targets := make([]target, len(need))
 	for i, t := range need {
-		t.columnsAsked = true
-		targets[i] = target{t, t.d.ColumnsSQL(), t.schema, t.base}
+		t.ColumnsAsked = true
+		targets[i] = target{t, t.Dialect.ColumnsSQL(), t.Schema, t.Base}
 	}
-	db, parent := m.db, m.asideCtx
+	sess, parent := m.db, m.asideCtx
 	return m.spawn(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
-		found := map[*dbTable][]string{}
+		found := map[*db.Table][]string{}
 		for _, t := range targets {
-			rows, err := db.QueryAside(ctx, t.query, t.schema, t.base)
+			rows, err := sess.QueryAside(ctx, t.query, t.schema, t.base)
 			if err != nil {
 				continue
 			}
-			if _, data, _, err := readRows(rows, 0, nil); err == nil {
+			if _, data, _, err := db.ReadRows(rows, 0, nil); err == nil {
 				names := make([]string, len(data))
 				for i, r := range data {
 					names[i] = r[0]
@@ -836,7 +806,7 @@ func (m *model) fetchColumns() tea.Cmd {
 // the selection returns to its top.
 func (m *model) applyColumns(msg columnsMsg) {
 	for t, names := range msg.columns {
-		t.listedColumns = names
+		t.ListedColumns = names
 	}
 	if len(msg.columns) > 0 {
 		m.suggIdx = 0
@@ -845,7 +815,7 @@ func (m *model) applyColumns(msg columnsMsg) {
 
 // foreignKeysMsg carries foreign keys read for completion.
 type foreignKeysMsg struct {
-	keys map[*dbTable][]foreignKey
+	keys map[*db.Table][]db.ForeignKey
 }
 
 // fetchForCompletion reads what completion lacks about the tables the statement names.
@@ -862,26 +832,26 @@ func (m *model) fetchForeignKeys() tea.Cmd {
 		return nil
 	}
 	type target struct {
-		table               *dbTable
+		table               *db.Table
 		query, schema, base string
 	}
 	targets := make([]target, len(need))
 	for i, t := range need {
-		t.keysAsked = true
-		targets[i] = target{t, t.d.ForeignKeysSQL(), t.schema, t.base}
+		t.KeysAsked = true
+		targets[i] = target{t, t.Dialect.ForeignKeysSQL(), t.Schema, t.Base}
 	}
-	db, parent := m.db, m.asideCtx
+	sess, parent := m.db, m.asideCtx
 	return m.spawn(func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
-		found := map[*dbTable][]foreignKey{}
+		found := map[*db.Table][]db.ForeignKey{}
 		for _, t := range targets {
-			rows, err := db.QueryAside(ctx, t.query, t.schema, t.base, t.schema, t.base)
+			rows, err := sess.QueryAside(ctx, t.query, t.schema, t.base, t.schema, t.base)
 			if err != nil {
 				continue
 			}
-			if _, data, _, err := readRows(rows, 0, nil); err == nil {
-				found[t.table] = foreignKeysFrom(data)
+			if _, data, _, err := db.ReadRows(rows, 0, nil); err == nil {
+				found[t.table] = db.ForeignKeysFrom(data)
 			}
 		}
 		return foreignKeysMsg{found}
@@ -892,7 +862,7 @@ func (m *model) fetchForeignKeys() tea.Cmd {
 // the selection returns to its top.
 func (m *model) applyForeignKeys(msg foreignKeysMsg) {
 	for t, keys := range msg.keys {
-		t.foreignKeys = keys
+		t.ForeignKeys = keys
 	}
 	if len(msg.keys) > 0 {
 		m.suggIdx = 0
@@ -937,7 +907,7 @@ func (m *model) withCompletions(view string) string {
 	// A name comes from the server, so it must not reach the terminal as it is.
 	nameWidth := 1
 	for _, it := range shown {
-		nameWidth = max(nameWidth, lipgloss.Width(cleanCell(it.text)))
+		nameWidth = max(nameWidth, lipgloss.Width(sqltext.Printable(it.text)))
 	}
 	nameWidth = min(nameWidth, popupNameWidth, boxWidth-popupKindWidth-padding)
 	width := nameWidth + popupKindWidth + padding
@@ -949,7 +919,7 @@ func (m *model) withCompletions(view string) string {
 	lines := strings.Split(view, "\n")
 	top := 1 + m.gridHeight() - rows // Below the title, ending on the row above the box.
 	for i, it := range shown {
-		name := fit(cleanCell(it.text), nameWidth)
+		name := fit(sqltext.Printable(it.text), nameWidth)
 		kind := fit(it.kind, popupKindWidth)
 		var row string
 		if first+i == selected {

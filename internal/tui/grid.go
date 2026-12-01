@@ -7,6 +7,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 func (m *model) updateGrid(key string) (tea.Model, tea.Cmd) {
@@ -28,14 +31,14 @@ func (m *model) updateGrid(key string) (tea.Model, tea.Cmd) {
 	case "g":
 		m.rowCursor = 0
 	case "G":
-		m.rowCursor = len(g.rows) - 1
+		m.rowCursor = len(g.Rows) - 1
 	case "e", "enter":
 		if m.tab == resultsTab {
 			if m.running {
 				m.flash, m.failed = "A query is running: wait or press esc to cancel it", true
 				return m, nil
 			}
-			if len(g.rows) == 0 || m.refuseReadOnly() {
+			if len(g.Rows) == 0 || m.refuseReadOnly() {
 				return m, nil
 			}
 			return m, m.withSource((*model).editResultCell)
@@ -43,20 +46,20 @@ func (m *model) updateGrid(key string) (tea.Model, tea.Cmd) {
 		if !m.canEdit() {
 			return m, nil
 		}
-		if len(t.rows) == 0 {
+		if len(t.Rows) == 0 {
 			return m, nil
 		}
-		if t.rows[m.rowCursor].deleted {
+		if t.Rows[m.rowCursor].Deleted {
 			m.flash, m.failed = "Row is marked for deletion: press u to undo", true
 			return m, nil
 		}
 		m.editing = true
-		m.cell.SetValue(t.rows[m.rowCursor].cells[m.colCursor])
+		m.cell.SetValue(t.Rows[m.rowCursor].Cells[m.colCursor])
 		m.cellStart = m.cell.Value()
 		m.cell.CursorEnd()
 		return m, m.cell.Focus()
 	case "n", "d", "x":
-		if m.tab == resultsTab && len(g.headers) > 0 {
+		if m.tab == resultsTab && len(g.Headers) > 0 {
 			m.flash = "Rows of a result can be edited, not added or deleted: do that on the Data tab"
 			return m, nil
 		}
@@ -66,24 +69,27 @@ func (m *model) updateGrid(key string) (tea.Model, tea.Cmd) {
 		if !m.canEdit() {
 			return m, nil
 		}
-		t.snapshot()
-		cells := make([]string, len(t.columns))
+		t.Snapshot()
+		cells := make([]string, len(t.Columns))
 		for i := range cells {
 			cells[i] = "NULL"
 		}
-		t.rows = append(t.rows, row{cells: cells})
-		m.rowCursor = len(t.rows) - 1
+		t.Rows = append(t.Rows, db.Row{Cells: cells})
+		m.rowCursor = len(t.Rows) - 1
 	case "d":
-		if !m.canEdit() || len(t.rows) == 0 {
+		if !m.canEdit() || len(t.Rows) == 0 {
 			return m, nil
 		}
-		if t.rows[m.rowCursor].deleted {
+		if t.Rows[m.rowCursor].Deleted {
 			m.flash, m.failed = "Row is marked for deletion: press u to undo", true
 			return m, nil
 		}
-		t.snapshot()
+		t.Snapshot()
 		m.flash = "Duplicated row"
-		if empty := t.duplicateRow(m.rowCursor); len(empty) > 0 {
+		if empty := t.DuplicateRow(m.rowCursor); len(empty) > 0 {
+			for i, c := range empty {
+				empty[i] = sqltext.Printable(c)
+			}
 			m.flash += " without " + strings.Join(empty, ", ")
 		}
 		m.rowCursor++
@@ -91,24 +97,24 @@ func (m *model) updateGrid(key string) (tea.Model, tea.Cmd) {
 		if !m.canEdit() {
 			return m, nil
 		}
-		if len(t.rows) == 0 || t.rows[m.rowCursor].deleted {
+		if len(t.Rows) == 0 || t.Rows[m.rowCursor].Deleted {
 			return m, nil
 		}
-		t.snapshot()
-		if t.rows[m.rowCursor].isNew() {
-			t.rows = append(t.rows[:m.rowCursor], t.rows[m.rowCursor+1:]...)
+		t.Snapshot()
+		if t.Rows[m.rowCursor].IsNew() {
+			t.Rows = append(t.Rows[:m.rowCursor], t.Rows[m.rowCursor+1:]...)
 		} else {
-			t.rows[m.rowCursor].deleted = true
+			t.Rows[m.rowCursor].Deleted = true
 		}
 	case " ":
-		if len(g.rows) > 0 {
+		if len(g.Rows) > 0 {
 			m.setMarked(m.rowCursor, !m.isMarked(m.rowCursor))
 			m.rowCursor++
 		}
 	case "a":
-		m.toggleAllMarks(len(g.rows))
+		m.toggleAllMarks(len(g.Rows))
 	case "esc":
-		m.clearMarks(len(g.rows))
+		m.clearMarks(len(g.Rows))
 	case "y":
 		m.startCopy()
 	case "v":
@@ -137,15 +143,15 @@ func (m *model) canEdit() bool {
 		m.flash = "No " + m.listed() + " open: press enter on one in the sidebar"
 		return false
 	}
-	if !m.table().loaded {
-		m.flash = m.table().name + " is not loaded: press enter on it in the sidebar"
+	if !m.table().Loaded {
+		m.flash = m.table().Name + " is not loaded: press enter on it in the sidebar"
 		return false
 	}
 	if m.refuseReadOnly() {
 		return false
 	}
-	if m.table().pk < 0 {
-		m.flash = m.table().name + " is read-only: it has no single-column primary key"
+	if m.table().PK < 0 {
+		m.flash = m.table().Name + " is read-only: it has no single-column primary key"
 		return false
 	}
 	return true
@@ -167,8 +173,8 @@ func (m *model) updateCell(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			} else {
 				t := m.table()
-				t.snapshot()
-				t.rows[m.rowCursor].cells[m.colCursor] = v
+				t.Snapshot()
+				t.Rows[m.rowCursor].Cells[m.colCursor] = v
 			}
 		}
 		m.editing = false
@@ -206,26 +212,26 @@ func (m *model) setTab(t int) {
 	m.rowCursor, m.colCursor = 0, 0
 }
 
-func (m *model) gridData() grid {
+func (m *model) gridData() db.Grid {
 	t := m.table()
 	if m.tab == resultsTab {
 		return m.resultGrid
 	}
 	if m.tab > 0 {
-		return t.meta[m.tab-1]
+		return t.Meta[m.tab-1]
 	}
-	g := grid{headers: t.columns, capped: t.capped}
-	for _, r := range t.rows {
-		g.rows = append(g.rows, r.cells)
+	g := db.Grid{Headers: t.Columns, Capped: t.Capped}
+	for _, r := range t.Rows {
+		g.Rows = append(g.Rows, r.Cells)
 	}
 	return g
 }
 
 func (m *model) clamp() {
 	g := m.gridData()
-	m.rowCursor = min(m.rowCursor, len(g.rows)-1)
+	m.rowCursor = min(m.rowCursor, len(g.Rows)-1)
 	m.rowCursor = max(m.rowCursor, 0)
-	m.colCursor = min(m.colCursor, len(g.headers)-1)
+	m.colCursor = min(m.colCursor, len(g.Headers)-1)
 	m.colCursor = max(m.colCursor, 0)
 }
 
@@ -253,7 +259,7 @@ func (m *model) viewTabs(width int) string {
 	}
 	failed := func(p int) bool { return several && p >= resultsTab && m.results[p-resultsTab].failed }
 
-	head := bold.Render(m.table().name) + "  "
+	head := bold.Render(m.table().Name) + "  "
 	const moreWidth = 2 // room for the marks that say more tabs are off screen
 	room := func(from, to int) int {
 		used := 0
@@ -310,16 +316,16 @@ const (
 // is as wide as its longest value when all of them fit. Otherwise each is cut to
 // narrowCell, and the room that leaves is shared out among the cut columns, so
 // that a value is cut only when the screen is too narrow for it.
-func columnWidths(g grid, inner int) []int {
+func columnWidths(g db.Grid, inner int) []int {
 	// No column is wider than the screen, so that the grid can scroll to each one.
 	widest := max(inner-markerWidth-sepWidth, 1)
-	full := make([]int, len(g.headers))
-	widths := make([]int, len(g.headers))
+	full := make([]int, len(g.Headers))
+	widths := make([]int, len(g.Headers))
 	room := inner - markerWidth
-	for c, h := range g.headers {
+	for c, h := range g.Headers {
 		head := lipgloss.Width(cellText(h))
 		full[c], widths[c] = head, head
-		for _, r := range g.rows {
+		for _, r := range g.Rows {
 			v := lipgloss.Width(cellText(r[c]))
 			full[c] = max(full[c], v)
 			widths[c] = max(widths[c], min(v, narrowCell))
@@ -377,13 +383,13 @@ func (m *model) viewGrid() string {
 	var header, rule []string
 	used := markerWidth
 	lastCol := firstCol
-	for c := firstCol; c < len(g.headers); c++ {
+	for c := firstCol; c < len(g.Headers); c++ {
 		if c > firstCol && used+widths[c]+sepWidth > inner {
 			break
 		}
 		used += widths[c] + sepWidth
 		lastCol = c
-		header = append(header, lipgloss.NewStyle().Foreground(cBlue).Bold(true).Render(fit(cellText(g.headers[c]), widths[c])))
+		header = append(header, lipgloss.NewStyle().Foreground(cBlue).Bold(true).Render(fit(cellText(g.Headers[c]), widths[c])))
 		rule = append(rule, muted.Render(strings.Repeat("─", widths[c])))
 	}
 	lines := []string{m.viewTabs(inner)}
@@ -395,10 +401,10 @@ func (m *model) viewGrid() string {
 
 	visible := m.visibleRows()
 	start := max(m.rowCursor-visible+1, 0)
-	for ri := start; ri < min(start+visible, len(g.rows)); ri++ {
+	for ri := start; ri < min(start+visible, len(g.Rows)); ri++ {
 		lines = append(lines, m.viewRow(g, ri, firstCol, lastCol, widths, isData, active))
 	}
-	if m.tab == resultsTab && len(g.headers) == 0 {
+	if m.tab == resultsTab && len(g.Headers) == 0 {
 		color := cCyan
 		if m.resultFailed {
 			color = cPink
@@ -410,28 +416,28 @@ func (m *model) viewGrid() string {
 	for len(lines) < visible+above {
 		lines = append(lines, "")
 	}
-	footer := fmt.Sprintf("rows %d-%d of %d", min(start+1, len(g.rows)), min(start+visible, len(g.rows)), len(g.rows))
+	footer := fmt.Sprintf("rows %d-%d of %d", min(start+1, len(g.Rows)), min(start+visible, len(g.Rows)), len(g.Rows))
 	switch {
 	case m.tab != resultsTab && m.nothingOpen():
 		footer = "no " + m.listed() + " open: press enter on one in the sidebar"
-	case m.tab != resultsTab && !t.loaded:
+	case m.tab != resultsTab && !t.Loaded:
 		footer = "not loaded: press enter on it in the sidebar"
-		if t.loadErr != "" {
-			footer = cleanCell(t.loadErr)
+		if t.LoadErr != "" {
+			footer = sqltext.Printable(t.LoadErr)
 		}
-	case m.tab == resultsTab && len(g.headers) == 0:
+	case m.tab == resultsTab && len(g.Headers) == 0:
 		footer = ""
 	case m.tab == resultsTab:
 		footer = m.resultMsg
-		if src := m.knownSource(); src != nil && src.pk >= 0 && src.table.pk >= 0 {
-			footer += "  ·  rows of " + src.table.name
+		if src := m.knownSource(); src != nil && src.pk >= 0 && src.table.PK >= 0 {
+			footer += "  ·  rows of " + src.table.Name
 		}
-	case isData && t.pk < 0:
+	case isData && t.PK < 0:
 		footer += "  ·  read-only: no single-column primary key"
 	case isData:
-		footer += "  ·  primary key " + cleanCell(t.columns[t.pk])
-		if t.capped {
-			footer += fmt.Sprintf("  ·  first %d rows only", maxRows)
+		footer += "  ·  primary key " + sqltext.Printable(t.Columns[t.PK])
+		if t.Capped {
+			footer += fmt.Sprintf("  ·  first %d rows only", db.MaxRows)
 		}
 	}
 	if m.showsSeveralResults() {
@@ -441,7 +447,7 @@ func (m *model) viewGrid() string {
 		}
 		footer += sql
 	}
-	if n := m.markedCount(len(g.rows)); n > 0 {
+	if n := m.markedCount(len(g.Rows)); n > 0 {
 		footer = fmt.Sprintf("%d marked  ·  %s", n, footer)
 	}
 	footer = clip(footer, inner)
@@ -449,35 +455,35 @@ func (m *model) viewGrid() string {
 	return pane(strings.Join(lines, "\n"), width, m.gridHeight(), active)
 }
 
-func (m *model) viewRow(g grid, ri, firstCol, lastCol int, widths []int, isData, active bool) string {
+func (m *model) viewRow(g db.Grid, ri, firstCol, lastCol int, widths []int, isData, active bool) string {
 	marker, markerStyle := "  ", lipgloss.NewStyle()
 	var state lipgloss.Style
 	hasState := false
-	var r row
+	var r db.Row
 	var orig []string // what the row held when read, to show what changed
 	if isData {
-		r = m.table().rows[ri]
-		orig = r.orig
+		r = m.table().Rows[ri]
+		orig = r.Orig
 		switch {
-		case r.isNew():
+		case r.IsNew():
 			marker, hasState = "+ ", true
 			state = lipgloss.NewStyle().Foreground(cGreen)
-		case r.deleted:
+		case r.Deleted:
 			marker, hasState = "- ", true
 			state = lipgloss.NewStyle().Foreground(cPink).Strikethrough(true)
-		case r.isEdited():
+		case r.IsEdited():
 			marker = "~ "
 			state = lipgloss.NewStyle().Foreground(cAmber)
 		}
 		markerStyle = lipgloss.NewStyle().Foreground(cAmber).Bold(true)
-		if r.isNew() {
+		if r.IsNew() {
 			markerStyle = markerStyle.Foreground(cGreen)
-		} else if r.deleted {
+		} else if r.Deleted {
 			markerStyle = markerStyle.Foreground(cPink)
 		}
 	} else if res := m.shownResult(); res != nil && ri < len(res.orig) {
 		orig = res.orig[ri]
-		if !slices.Equal(orig, g.rows[ri]) {
+		if !slices.Equal(orig, g.Rows[ri]) {
 			marker, state = "~ ", lipgloss.NewStyle().Foreground(cAmber)
 		}
 		markerStyle = lipgloss.NewStyle().Foreground(cAmber).Bold(true)
@@ -500,12 +506,12 @@ func (m *model) viewRow(g grid, ri, firstCol, lastCol int, widths []int, isData,
 
 	parts := make([]string, 0, lastCol-firstCol+1)
 	for c := firstCol; c <= lastCol; c++ {
-		v := g.rows[ri][c]
+		v := g.Rows[ri][c]
 		style := cellStyle(v)
 		switch {
 		case hasState:
 			style = state
-		case orig != nil && !r.deleted && orig[c] != v:
+		case orig != nil && !r.Deleted && orig[c] != v:
 			style = state.Bold(true)
 		}
 		text := fit(cellText(v), widths[c])

@@ -7,6 +7,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 // sideItem is one sidebar row: a connection when schema and table are both -1.
@@ -64,11 +67,11 @@ func (m *model) tableItems(conn int) []sideItem {
 
 // sideName is a table's name in the sidebar. While browsing schemas, the schema row
 // above it already says which schema it is in. A database row does not.
-func (m *model) sideName(t *dbTable) string {
+func (m *model) sideName(t *db.Table) string {
 	if m.browsing && !m.databases {
-		return cleanCell(t.base)
+		return sqltext.Printable(t.Base)
 	}
-	return t.name
+	return t.Name
 }
 
 func (m *model) updateSidebar(key string) (tea.Model, tea.Cmd) {
@@ -132,7 +135,7 @@ func (m *model) updateSidebar(key string) (tea.Model, tea.Cmd) {
 			name := m.schemas[it.schema]
 			// On Postgres, a rollback would undo the change of schema, and closing the
 			// session of a database would roll it back.
-			if (name != m.schema || m.databases) && m.db != nil && m.db.inTransaction() {
+			if (name != m.schema || m.databases) && m.db != nil && m.db.InTransaction() {
 				m.flash, m.failed = "A transaction is open: run COMMIT or ROLLBACK before "+action, true
 				return m, nil
 			}
@@ -151,14 +154,14 @@ func (m *model) updateSidebar(key string) (tea.Model, tea.Cmd) {
 			m.clamp()
 			return m, nil
 		}
-		if !m.tables[it.table].loaded && m.running {
+		if !m.tables[it.table].Loaded && m.running {
 			m.flash, m.failed = "A query is running: wait or press esc to cancel it", true
 			return m, nil
 		}
 		m.tableIdx = it.table
 		m.setTab(0)
 		m.focus = focusGrid
-		if !m.table().loaded {
+		if !m.table().Loaded {
 			return m, m.openTable()
 		}
 	case "e":
@@ -190,14 +193,14 @@ func (m *model) updateSidebar(key string) (tea.Model, tea.Cmd) {
 			m.flash, m.failed = "Only an inactive connection can be removed", true
 			return m, nil
 		}
-		c.close()
+		c.Close()
 		m.conns = append(m.conns[:it.conn], m.conns[it.conn+1:]...)
 		if it.conn < m.activeConn {
 			m.activeConn--
 		}
 		m.sideCursor = max(min(m.sideCursor, len(m.sideItems())-1), 0)
 		note := m.persistConns()
-		m.flash, m.failed = "Removed connection "+c.name+note, note != ""
+		m.flash, m.failed = "Removed connection "+c.Name+note, note != ""
 	case "esc":
 		m.clearSearch()
 	}
@@ -208,15 +211,15 @@ func (m *model) updateSidebar(key string) (tea.Model, tea.Cmd) {
 // the end of the list: running work refers to connections by index.
 func (m *model) duplicateConnection(i int) {
 	c := m.conns[i]
-	base := c.name + " copy"
-	c.name, c.db, c.opened, c.connected = base, nil, nil, false
-	for n := 2; slices.ContainsFunc(m.conns, func(o connection) bool { return o.name == c.name }); n++ {
-		c.name = fmt.Sprintf("%s %d", base, n)
+	base := c.Name + " copy"
+	c.Name, c.DB, c.Opened, c.Connected = base, nil, nil, false
+	for n := 2; slices.ContainsFunc(m.conns, func(o db.Connection) bool { return o.Name == c.Name }); n++ {
+		c.Name = fmt.Sprintf("%s %d", base, n)
 	}
 	m.conns = append(m.conns, c)
 	m.selectConnRow(len(m.conns) - 1)
 	note := m.persistConns()
-	m.flash, m.failed = "Added "+c.name+": press enter to connect"+note, note != ""
+	m.flash, m.failed = "Added "+c.Name+": press enter to connect"+note, note != ""
 }
 
 func (m *model) startSearch() tea.Cmd {
@@ -332,21 +335,21 @@ func (m *model) viewSidebar() string {
 				arrow = "▾ "
 			}
 			dot := muted.Render("○")
-			if c.connected {
+			if c.Connected {
 				dot = lipgloss.NewStyle().Foreground(cGreen).Render("●")
 			}
 			width, tag := inner-5, ""
-			if c.readOnly {
+			if c.ReadOnly {
 				width, tag = width-len(readOnlyTag), lipgloss.NewStyle().Foreground(cAmber).Render(readOnlyTag)
 			}
-			line = muted.Render(arrow) + fg.Bold(true).Render(fit(c.name, width)) + tag + " " + dot
+			line = muted.Render(arrow) + fg.Bold(true).Render(fit(c.Name, width)) + tag + " " + dot
 		case it.schema >= 0:
 			name := m.schemas[it.schema]
 			arrow := "▸ "
 			if name == m.schema {
 				arrow = "▾ "
 			}
-			line = muted.Render("  "+arrow) + fg.Render(fit(cleanCell(name), inner-4))
+			line = muted.Render("  "+arrow) + fg.Render(fit(sqltext.Printable(name), inner-4))
 		default:
 			t := m.tables[it.table]
 			prefix := "    "
@@ -355,7 +358,7 @@ func (m *model) viewSidebar() string {
 				style = lipgloss.NewStyle().Foreground(cCyan).Bold(true)
 			}
 			name := m.sideName(t)
-			if len(t.pendingSQL()) > 0 {
+			if len(t.PendingSQL()) > 0 {
 				name += " *"
 			}
 			line = style.Render(fit(indent+prefix+name, inner))
@@ -364,12 +367,12 @@ func (m *model) viewSidebar() string {
 			text := ""
 			switch {
 			case it.isConn():
-				text = m.conns[it.conn].name
-				if m.conns[it.conn].readOnly {
+				text = m.conns[it.conn].Name
+				if m.conns[it.conn].ReadOnly {
 					text = fit(text, inner-len(readOnlyTag)) + readOnlyTag
 				}
 			case it.schema >= 0:
-				text = "  " + cleanCell(m.schemas[it.schema])
+				text = "  " + sqltext.Printable(m.schemas[it.schema])
 			default:
 				text = indent + "    " + m.sideName(m.tables[it.table])
 			}

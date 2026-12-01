@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"cubby/internal/sqltext"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +9,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 // copyFormat is a way of writing rows to the clipboard.
@@ -48,7 +50,7 @@ type copyJob struct {
 	formats []copyFormat
 
 	d         sqltext.Dialect
-	db        *session     // the server that says how long a statement can be
+	db        *db.Session  // the server that says how long a statement can be
 	table     string       // the target of an INSERT, ready for use in SQL
 	types     []string     // each column's type, or nil when unknown
 	generated map[int]bool // columns an INSERT leaves out
@@ -70,30 +72,30 @@ func rowCount(n int) string {
 }
 
 // shownGrid is the grid on a tab other than Data, whose rows hold their own marks.
-func (m *model) shownGrid() *grid {
+func (m *model) shownGrid() *db.Grid {
 	if m.tab == resultsTab {
 		return &m.resultGrid
 	}
-	return &m.table().meta[m.tab-1]
+	return &m.table().Meta[m.tab-1]
 }
 
 func (m *model) isMarked(i int) bool {
 	if m.tab == 0 {
-		return m.table().rows[i].marked
+		return m.table().Rows[i].Marked
 	}
-	return m.shownGrid().marks[i]
+	return m.shownGrid().Marks[i]
 }
 
 func (m *model) setMarked(i int, on bool) {
 	if m.tab == 0 {
-		m.table().rows[i].marked = on
+		m.table().Rows[i].Marked = on
 		return
 	}
 	g := m.shownGrid()
-	if g.marks == nil {
-		g.marks = map[int]bool{}
+	if g.Marks == nil {
+		g.Marks = map[int]bool{}
 	}
-	g.marks[i] = on
+	g.Marks[i] = on
 }
 
 // markedCount counts the marks among the n rows on screen.
@@ -135,46 +137,46 @@ func (m *model) clearMarks(n int) {
 // startCopy opens the copy modal on the marked rows, or else on the cursor's row.
 func (m *model) startCopy() {
 	g := m.gridData()
-	if len(g.rows) == 0 {
+	if len(g.Rows) == 0 {
 		m.flash = "No rows to copy"
 		return
 	}
 	var rows [][]string
-	for i, r := range g.rows {
+	for i, r := range g.Rows {
 		if m.isMarked(i) {
 			rows = append(rows, slices.Clone(r))
 		}
 	}
 	t := m.table()
 	job := &copyJob{
-		headers: g.headers,
+		headers: g.Headers,
 		formats: []copyFormat{copyText, copyTable},
 		d:       m.dialect(),
 		db:      m.db,
 	}
 	cursorRow := len(rows) == 0
 	if cursorRow {
-		rows = [][]string{slices.Clone(g.rows[m.rowCursor])}
-		job.column, job.cell = g.headers[m.colCursor], g.rows[m.rowCursor][m.colCursor]
+		rows = [][]string{slices.Clone(g.Rows[m.rowCursor])}
+		job.column, job.cell = g.Headers[m.colCursor], g.Rows[m.rowCursor][m.colCursor]
 	}
 	job.rows = rows
-	source := t.name + " " + tabs[m.tab]
+	source := t.Name + " " + tabs[m.tab]
 	switch m.tab {
 	case 0:
-		source = t.name
+		source = t.Name
 		job.formats = append(job.formats, copySQL)
-		job.types, job.generated = t.types, t.generated
-		job.table = t.d.Quote(t.base)
-		if t.qualified {
-			job.table = t.ident()
+		job.types, job.generated = t.Types, t.Generated
+		job.table = t.Dialect.Quote(t.Base)
+		if t.Qualified {
+			job.table = t.Ident()
 		}
 	case resultsTab:
 		source = tabs[m.tab]
 		job.formats = append(job.formats, copySQL)
-		job.table, job.types = placeholderTable, g.types
+		job.table, job.types = placeholderTable, g.Types
 	}
 	job.title = "Copy " + rowCount(len(rows)) + " from " + source
-	if g.capped && len(rows) == len(g.rows) {
+	if g.Capped && len(rows) == len(g.Rows) {
 		job.note = fmt.Sprintf("Only the %s loaded here: more exist on the server", rowCount(len(rows)))
 	}
 	if cursorRow {
@@ -224,7 +226,7 @@ func (m *model) copyAs(f copyFormat) tea.Cmd {
 		}
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
-		text, statements := job.renderInserts(maxStatementBytes(ctx, job.db, job.d))
+		text, statements := job.renderInserts(db.MaxStatementBytes(ctx, job.db, job.d))
 		if statements > 1 {
 			done += fmt.Sprintf(" in %d statements", statements)
 		}
@@ -246,7 +248,7 @@ func (j *copyJob) render(f copyFormat) string {
 // renderTable writes a table that also works as Markdown. A value keeps to one line and
 // its pipes are escaped, so that the columns stay in line.
 func (j *copyJob) renderTable() string {
-	clean := func(s string) string { return strings.ReplaceAll(cleanCell(s), "|", `\|`) }
+	clean := func(s string) string { return strings.ReplaceAll(sqltext.Printable(s), "|", `\|`) }
 	widths := make([]int, len(j.headers))
 	for c, h := range j.headers {
 		widths[c] = max(lipgloss.Width(clean(h)), 3)

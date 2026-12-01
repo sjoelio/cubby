@@ -9,17 +9,19 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"cubby/internal/db"
 )
 
 func TestRecentJoinsComeFirst(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "connections.json")
-	if _, err := saveConnections(path, []connection{{name: "one"}, {name: "two"}}, nil); err != nil {
+	if _, err := saveConnections(path, []db.Connection{{Name: "one"}, {Name: "two"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	m := typing(t, "")
 	m.restoreConns(path)
-	m.conns[0].connected = true
+	m.conns[0].Connected = true
 	m.tables, m.activeConn = joinTables(), 0
 	pick := func(typed, want string) {
 		t.Helper()
@@ -61,7 +63,7 @@ func TestRecentJoinsComeFirst(t *testing.T) {
 		t.Fatalf("typing org, first = %q", got)
 	}
 	// Another connection has its own history.
-	m.activeConn, m.conns[1].connected = 1, true
+	m.activeConn, m.conns[1].Connected = 1, true
 	if got := first("SELECT * FROM users JOIN "); got == "" || got == orders {
 		t.Fatal("history leaked to another connection")
 	}

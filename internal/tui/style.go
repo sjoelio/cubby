@@ -1,12 +1,12 @@
 package tui
 
 import (
-	"cubby/internal/sqltext"
 	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/sqltext"
 )
 
 // Theme.
@@ -32,7 +32,7 @@ var (
 
 var dateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
 
-func oneLine(err error) string { return cleanCell(err.Error()) }
+func oneLine(err error) string { return sqltext.Printable(err.Error()) }
 
 func fit(s string, w int) string {
 	if w <= 0 {
@@ -59,20 +59,6 @@ func clip(s string, w int) string {
 	return fit(s, w)
 }
 
-// cleanCell makes text from a database safe to print on one line. Control
-// characters would break the layout, and escape sequences would reach the terminal.
-func cleanCell(s string) string {
-	if strings.IndexFunc(s, unicode.IsControl) < 0 {
-		return s
-	}
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, s)
-}
-
 // cellText is a value as the grid shows it. Only the start of a long value is
 // measured and drawn: a single cell can hold megabytes.
 func cellText(s string) string {
@@ -80,7 +66,7 @@ func cellText(s string) string {
 	if len(s) > longest {
 		s = strings.ToValidUTF8(s[:longest], "")
 	}
-	return cleanCell(s)
+	return sqltext.Printable(s)
 }
 
 func pane(content string, w, h int, active bool) string {

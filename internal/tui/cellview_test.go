@@ -7,14 +7,16 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/termenv"
+
+	"cubby/internal/db"
 )
 
 // longCell puts value in the name column of the first row of a small table, with the
 // cursor on it.
 func longCell(m *model, value string) {
 	smallTable(m)
-	m.table().rows[0].cells[1] = value
-	m.table().rows[0].orig[1] = value
+	m.table().Rows[0].Cells[1] = value
+	m.table().Rows[0].Orig[1] = value
 	press(m, "l")
 }
 
@@ -96,14 +98,14 @@ func TestCellViewerScrolls(t *testing.T) {
 
 func TestCellViewerOnReadOnlyTabs(t *testing.T) {
 	m := offline(t, 120, 30)
-	m.resultGrid = grid{headers: []string{"n", "doc"}, rows: [][]string{{"1", "hello"}}, types: []string{"int4", "text"}}
+	m.resultGrid = db.Grid{Headers: []string{"n", "doc"}, Rows: [][]string{{"1", "hello"}}, Types: []string{"int4", "text"}}
 	press(m, "5", "l", "v")
 	if view := m.View(); m.screen != screenCell || !strings.Contains(view, "doc") || !strings.Contains(view, "row 1  ·  text  ·  5 characters") {
 		t.Fatalf("screen=%d view:\n%s", m.screen, view)
 	}
 	press(m, "esc")
 
-	m.resultGrid = grid{}
+	m.resultGrid = db.Grid{}
 	m.clamp()
 	press(m, "v")
 	if m.screen != screenMain || m.flash != "No value to view" {
@@ -146,12 +148,12 @@ func TestCursorCellIsHighlightedOnEveryTab(t *testing.T) {
 	highlight := lipgloss.NewStyle().Foreground(cInk).Background(cCellBg).Bold(true)
 
 	m := offline(t, 120, 30)
-	m.resultGrid = grid{headers: []string{"n", "doc"}, rows: [][]string{{"1", "hello"}, {"2", "world"}}}
+	m.resultGrid = db.Grid{Headers: []string{"n", "doc"}, Rows: [][]string{{"1", "hello"}, {"2", "world"}}}
 	for _, tab := range []string{"1", "2", "5"} {
 		press(m, tab, "j", "l")
 		g := m.gridData()
 		// The cell is padded to its column's width, so look for its start.
-		want := strings.TrimSuffix(highlight.Render(g.rows[m.rowCursor][m.colCursor]), "\x1b[0m")
+		want := strings.TrimSuffix(highlight.Render(g.Rows[m.rowCursor][m.colCursor]), "\x1b[0m")
 		if view := m.View(); !strings.Contains(view, want) {
 			t.Errorf("tab %s: the cell at row %d, column %d is not highlighted", tab, m.rowCursor, m.colCursor)
 		}

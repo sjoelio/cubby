@@ -1,10 +1,12 @@
 package tui
 
 import (
-	"cubby/internal/sqltext"
 	"slices"
 	"strings"
 	"testing"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 // showResult puts a finished run of text on the Results tab, as if the server
@@ -13,7 +15,7 @@ func showResult(m *model, text string, headers []string, rows [][]string) {
 	m.querySeq++
 	m.cancel = func() {}
 	m.setTab(resultsTab)
-	m.finishQuery(queryDoneMsg{id: m.querySeq, results: []queryResult{{headers: headers, rows: rows, text: text, sql: text}}})
+	m.finishQuery(queryDoneMsg{id: m.querySeq, results: []db.QueryResult{{Headers: headers, Rows: rows, Text: text, SQL: text}}})
 	m.focus = focusGrid
 }
 
@@ -95,7 +97,7 @@ func TestEditingAResultSavesAnUpdateOfItsTable(t *testing.T) {
 	}
 	m.cell.SetValue("Bobby")
 	press(m, "enter")
-	if got := m.resultGrid.rows[1][1]; got != "Bobby" {
+	if got := m.resultGrid.Rows[1][1]; got != "Bobby" {
 		t.Fatalf("cell %q", got)
 	}
 	if s := m.viewStatus(); !strings.Contains(s, "1 pending") {
@@ -109,12 +111,12 @@ func TestEditingAResultSavesAnUpdateOfItsTable(t *testing.T) {
 		t.Fatalf("save did not open: %s", m.flash)
 	}
 	want := "UPDATE users SET name = 'Bobby' WHERE id = 2;"
-	if s := m.viewSave(); !strings.Contains(s, "Save 1 change(s) to users") || len(m.saving.changes) != 1 || m.saving.changes[0].preview != want {
+	if s := m.viewSave(); !strings.Contains(s, "Save 1 change(s) to users") || len(m.saving.changes) != 1 || m.saving.changes[0].Preview != want {
 		t.Fatalf("save %q, %+v", s, m.saving.changes)
 	}
 	press(m, "esc")
 	press(m, "u")
-	if got := m.resultGrid.rows[1][1]; got != "Bob" || m.hasPending() {
+	if got := m.resultGrid.Rows[1][1]; got != "Bob" || m.hasPending() {
 		t.Fatalf("after undo: %q pending %v", got, m.hasPending())
 	}
 }
@@ -152,11 +154,11 @@ func TestAColumnShownTwiceChangesTogether(t *testing.T) {
 	press(m, "e")
 	m.cell.SetValue("Anna")
 	press(m, "enter")
-	if got := m.resultGrid.rows[0]; got[2] != "Anna" || got[5] != "Anna" {
+	if got := m.resultGrid.Rows[0]; got[2] != "Anna" || got[5] != "Anna" {
 		t.Fatalf("row %v", got)
 	}
 	press(m, "ctrl+s")
-	if len(m.saving.changes) != 1 || m.saving.changes[0].preview != "UPDATE users SET name = 'Anna' WHERE id = 1;" {
+	if len(m.saving.changes) != 1 || m.saving.changes[0].Preview != "UPDATE users SET name = 'Anna' WHERE id = 1;" {
 		t.Fatalf("%+v", m.saving.changes)
 	}
 }
@@ -166,7 +168,7 @@ func TestResultRowsAreNotAddedOrDeleted(t *testing.T) {
 	showResult(m, "SELECT id, email, name FROM users", []string{"id", "email", "name"}, userRows(2))
 	for _, k := range []string{"n", "d", "x"} {
 		press(m, k)
-		if !strings.Contains(m.flash, "not added or deleted") || len(m.resultGrid.rows) != 2 {
+		if !strings.Contains(m.flash, "not added or deleted") || len(m.resultGrid.Rows) != 2 {
 			t.Fatalf("%s: %q", k, m.flash)
 		}
 	}
@@ -182,14 +184,14 @@ func TestEditedResultsHoldOffTheNextRun(t *testing.T) {
 	press(m, "/")
 	m.query.SetValue("SELECT 1")
 	press(m, "ctrl+r")
-	if !strings.Contains(m.flash, "Save or undo the edited result rows") || m.resultGrid.rows[0][2] != "Zed" {
+	if !strings.Contains(m.flash, "Save or undo the edited result rows") || m.resultGrid.Rows[0][2] != "Zed" {
 		t.Fatalf("flash %q", m.flash)
 	}
 }
 
 func TestSavingAResultWaitsForTheTablesOwnEdits(t *testing.T) {
 	m := offline(t, 160, 30)
-	m.tables[2].rows[5].cells[2] = "Changed"
+	m.tables[2].Rows[5].Cells[2] = "Changed"
 	showResult(m, "SELECT id, email, name FROM users", []string{"id", "email", "name"}, userRows(2))
 	m.colCursor = 2
 	press(m, "e")
@@ -210,10 +212,10 @@ func TestFollowingAKeyFromAResultAndBack(t *testing.T) {
 		t.Fatalf("status %q", s)
 	}
 	press(m, "o")
-	if m.failed || m.tab != 0 || m.table().name != "users" {
-		t.Fatalf("tab %d on %s: %s", m.tab, m.table().name, m.flash)
+	if m.failed || m.tab != 0 || m.table().Name != "users" {
+		t.Fatalf("tab %d on %s: %s", m.tab, m.table().Name, m.flash)
 	}
-	if got := m.table().rows[m.rowCursor].cells[0]; got != "2" {
+	if got := m.table().Rows[m.rowCursor].Cells[0]; got != "2" {
 		t.Fatalf("row %s", got)
 	}
 	press(m, "O")
@@ -229,8 +231,8 @@ func TestFollowingAKeyFromAResultAndBack(t *testing.T) {
 
 func TestFollowingAKeyNeedsEveryKeyColumnInTheResult(t *testing.T) {
 	m := withOrderKey(t, 0)
-	key := foreignKey{schema: "public", table: "orders", columns: []string{"id", "user_id"}, refSchema: "public", refTable: "users", refColumns: []string{"id", "name"}}
-	m.tables[1].foreignKeys = []foreignKey{key}
+	key := db.ForeignKey{Schema: "public", Table: "orders", Columns: []string{"id", "user_id"}, RefSchema: "public", RefTable: "users", RefColumns: []string{"id", "name"}}
+	m.tables[1].ForeignKeys = []db.ForeignKey{key}
 	showResult(m, "SELECT user_id FROM orders", []string{"user_id"}, [][]string{{"2"}})
 	press(m, "o")
 	if !strings.Contains(m.flash, "Add id to the query's columns") || m.tab != resultsTab {

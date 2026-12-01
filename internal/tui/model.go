@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"cubby/internal/sqltext"
 	"fmt"
 	"time"
 
@@ -11,6 +10,9 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 type focusArea int
@@ -43,7 +45,7 @@ type model struct {
 	screen screen
 	focus  focusArea
 
-	conns      []connection
+	conns      []db.Connection
 	connsPath  string                 // the file that keeps conns; empty means they are not saved
 	secrets    map[string]string      // the passwords that the keychain holds, by secretKey
 	joins      map[string]joinHistory // the joins last accepted, by connection name
@@ -53,7 +55,7 @@ type model struct {
 	databases  bool                   // what browsing lists are the server's databases, not schemas
 	schemas    []string               // only while browsing
 	schema     string                 // the schema whose tables are listed while browsing, if any
-	tables     []*dbTable
+	tables     []*db.Table
 	search     textinput.Model // filters the tables in the sidebar
 	sideCursor int
 	// sideFolded hides the rows under the active connection, without closing it.
@@ -80,7 +82,7 @@ type model struct {
 	asideCtx    context.Context // ends the reads beside the session when the app quits
 	asideCancel context.CancelFunc
 
-	db           *session
+	db           *db.Session
 	running      bool
 	cancelled    bool
 	cancel       context.CancelFunc
@@ -88,7 +90,7 @@ type model struct {
 	confirmSQL   string
 	change       *schemaChange // what confirmSQL does, when it comes from a schema row
 	schemaName   textinput.Model
-	resultGrid   grid // the selected result, in these three fields
+	resultGrid   db.Grid // the selected result, in these three fields
 	resultMsg    string
 	resultFailed bool
 	results      []scriptResult // one per statement of the last run
@@ -162,7 +164,7 @@ func newModel() *model {
 
 // readOnly reports whether the active connection refuses writes.
 func (m *model) readOnly() bool {
-	return m.activeConn >= 0 && m.conns[m.activeConn].readOnly
+	return m.activeConn >= 0 && m.conns[m.activeConn].ReadOnly
 }
 
 // refuseReadOnly explains that the active connection refuses writes, if so.
@@ -170,7 +172,7 @@ func (m *model) refuseReadOnly() bool {
 	if !m.readOnly() {
 		return false
 	}
-	m.flash, m.failed = m.conns[m.activeConn].name+" is read-only", true
+	m.flash, m.failed = m.conns[m.activeConn].Name+" is read-only", true
 	return true
 }
 
@@ -178,7 +180,7 @@ func (m *model) dialect() sqltext.Dialect {
 	if m.activeConn < 0 {
 		return sqltext.MySQL
 	}
-	return sqltext.DialectFor(m.conns[m.activeConn].kind)
+	return sqltext.DialectFor(m.conns[m.activeConn].Kind)
 }
 
 // opDoneMsg carries a finished background operation's effect on the model.
@@ -198,7 +200,7 @@ func (m *model) begin(label string, timeout time.Duration, work func(context.Con
 
 func (m *model) hasPending() bool {
 	for _, t := range m.tables {
-		if len(t.pending()) > 0 {
+		if len(t.Pending()) > 0 {
 			return true
 		}
 	}
@@ -346,7 +348,7 @@ func (m *model) updateMain(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if r := m.shownResult(); r != nil {
 			undone = r.undoLast()
 		} else if m.tab != resultsTab {
-			undone = m.table().undoLast()
+			undone = m.table().UndoLast()
 		}
 		if undone {
 			m.clamp()

@@ -1,9 +1,10 @@
 package tui
 
 import (
-	"cubby/internal/sqltext"
 	"slices"
 	"strings"
+
+	"cubby/internal/sqltext"
 )
 
 // Each list is in ranking order: tab accepts the first match, so the most used

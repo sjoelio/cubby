@@ -8,46 +8,49 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 // cursorKey is the foreign key from the table that the cursor column is part of, if
 // any: on the Data tab, or on a result whose table is read. A column in several keys
 // takes the first.
-func (m *model) cursorKey() (foreignKey, bool) {
+func (m *model) cursorKey() (db.ForeignKey, bool) {
 	if m.tab == resultsTab {
 		if src := m.knownSource(); src != nil {
 			return src.key(m.colCursor)
 		}
-		return foreignKey{}, false
+		return db.ForeignKey{}, false
 	}
 	t := m.table()
-	if m.tab != 0 || m.colCursor >= len(t.columns) {
-		return foreignKey{}, false
+	if m.tab != 0 || m.colCursor >= len(t.Columns) {
+		return db.ForeignKey{}, false
 	}
 	return keyOf(t, m.colCursor)
 }
 
 // keyOf is the first foreign key from t that column c of t is part of.
-func keyOf(t *dbTable, c int) (foreignKey, bool) {
-	for _, k := range t.foreignKeys {
-		if k.schema == t.schema && k.table == t.base && slices.Contains(k.columns, t.columns[c]) {
+func keyOf(t *db.Table, c int) (db.ForeignKey, bool) {
+	for _, k := range t.ForeignKeys {
+		if k.Schema == t.Schema && k.Table == t.Base && slices.Contains(k.Columns, t.Columns[c]) {
 			return k, true
 		}
 	}
-	return foreignKey{}, false
+	return db.ForeignKey{}, false
 }
 
 // key is the foreign key that result column c shows a column of.
-func (src *resultSource) key(c int) (foreignKey, bool) {
+func (src *resultSource) key(c int) (db.ForeignKey, bool) {
 	if c >= len(src.cols) || src.cols[c] < 0 {
-		return foreignKey{}, false
+		return db.ForeignKey{}, false
 	}
 	return keyOf(src.table, src.cols[c])
 }
 
 // refTable is the listed table that a key references, or nil.
-func (m *model) refTable(k foreignKey) int {
-	return slices.IndexFunc(m.tables, func(t *dbTable) bool { return t.schema == k.refSchema && t.base == k.refTable })
+func (m *model) refTable(k db.ForeignKey) int {
+	return slices.IndexFunc(m.tables, func(t *db.Table) bool { return t.Schema == k.RefSchema && t.Base == k.RefTable })
 }
 
 // followKey jumps from the cell under the cursor to the row its foreign key references.
@@ -61,9 +64,9 @@ func (m *model) followKey() tea.Cmd {
 				m.flash = "Not a foreign key: move to a column read as it is from a table, that references another table"
 				return nil
 			}
-			cells := m.resultGrid.rows[m.rowCursor]
+			cells := m.resultGrid.Rows[m.rowCursor]
 			return m.follow(k, func(col string) (string, bool) {
-				i := slices.IndexFunc(src.cols, func(tc int) bool { return tc >= 0 && src.table.columns[tc] == col })
+				i := slices.IndexFunc(src.cols, func(tc int) bool { return tc >= 0 && src.table.Columns[tc] == col })
 				if i < 0 {
 					return "", false
 				}
@@ -77,34 +80,34 @@ func (m *model) followKey() tea.Cmd {
 		return nil
 	}
 	t := m.table()
-	if len(t.rows) == 0 {
+	if len(t.Rows) == 0 {
 		return nil
 	}
-	cells := t.rows[m.rowCursor].cells
-	return m.follow(k, func(col string) (string, bool) { return cells[slices.Index(t.columns, col)], true })
+	cells := t.Rows[m.rowCursor].Cells
+	return m.follow(k, func(col string) (string, bool) { return cells[slices.Index(t.Columns, col)], true })
 }
 
 // follow jumps to the row that key k references, from the row whose column values
 // value reads. A key column that value lacks stops it.
-func (m *model) follow(k foreignKey, value func(col string) (string, bool)) tea.Cmd {
-	values := make([]string, len(k.columns))
-	for i, c := range k.columns {
+func (m *model) follow(k db.ForeignKey, value func(col string) (string, bool)) tea.Cmd {
+	values := make([]string, len(k.Columns))
+	for i, c := range k.Columns {
 		v, ok := value(c)
 		if !ok {
-			m.flash = "Add " + cleanCell(c) + " to the query's columns to follow this key"
+			m.flash = "Add " + sqltext.Printable(c) + " to the query's columns to follow this key"
 			return nil
 		}
 		values[i] = v
 		if values[i] == "NULL" {
-			m.flash = cleanCell(c) + " is NULL: it references no row"
+			m.flash = sqltext.Printable(c) + " is NULL: it references no row"
 			return nil
 		}
 	}
 	target := m.refTable(k)
 	if target < 0 {
-		name := cleanCell(k.refTable)
+		name := sqltext.Printable(k.RefTable)
 		if m.browsing && !m.databases {
-			m.flash, m.failed = name+" is in schema "+cleanCell(k.refSchema)+": open that schema to see it", true
+			m.flash, m.failed = name+" is in schema "+sqltext.Printable(k.RefSchema)+": open that schema to see it", true
 		} else {
 			m.flash, m.failed = name+" is not listed", true
 		}
@@ -117,20 +120,20 @@ func (m *model) follow(k foreignKey, value func(col string) (string, bool)) tea.
 // loadThen calls then once table i is read, reading it first if it is not yet.
 func (m *model) loadThen(i int, then func(*model) tea.Cmd) tea.Cmd {
 	t := m.tables[i]
-	if t.loaded {
+	if t.Loaded {
 		return then(m)
 	}
 	if m.running {
 		m.flash, m.failed = "A query is running: wait or press esc to cancel it", true
 		return nil
 	}
-	db := m.db
-	return m.begin("Loading "+t.name, 30*time.Second, func(ctx context.Context) func(*model) tea.Cmd {
-		fresh, err := loadTable(ctx, db, t)
+	sess := m.db
+	return m.begin("Loading "+t.Name, 30*time.Second, func(ctx context.Context) func(*model) tea.Cmd {
+		fresh, err := db.LoadTable(ctx, sess, t)
 		return func(m *model) tea.Cmd {
 			if err != nil {
-				t.loadErr = oneLine(err)
-				m.flash, m.failed = "Could not read "+t.name+": "+t.loadErr, true
+				t.LoadErr = oneLine(err)
+				m.flash, m.failed = "Could not read "+t.Name+": "+t.LoadErr, true
 				return nil
 			}
 			*t = *fresh
@@ -160,9 +163,9 @@ func (m *model) here() jumpPos {
 		return jumpPos{row: m.rowCursor, col: m.colCursor, result: m.resultIdx + 1, run: m.querySeq}
 	}
 	t := m.table()
-	p := jumpPos{schema: t.schema, base: t.base, row: m.rowCursor, col: m.colCursor}
-	if t.pk >= 0 && m.rowCursor < len(t.rows) && !t.rows[m.rowCursor].isNew() {
-		p.pk, p.hasPK = t.rows[m.rowCursor].orig[t.pk], true
+	p := jumpPos{schema: t.Schema, base: t.Base, row: m.rowCursor, col: m.colCursor}
+	if t.PK >= 0 && m.rowCursor < len(t.Rows) && !t.Rows[m.rowCursor].IsNew() {
+		p.pk, p.hasPK = t.Rows[m.rowCursor].Orig[t.PK], true
 	}
 	return p
 }
@@ -187,17 +190,17 @@ func (m *model) jumpBack() tea.Cmd {
 		m.clamp()
 		return nil
 	}
-	i := slices.IndexFunc(m.tables, func(t *dbTable) bool { return t.schema == p.schema && t.base == p.base })
+	i := slices.IndexFunc(m.tables, func(t *db.Table) bool { return t.Schema == p.schema && t.Base == p.base })
 	if i < 0 {
 		m.jumps = m.jumps[:len(m.jumps)-1]
-		m.flash, m.failed = cleanCell(p.base)+" is no longer listed", true
+		m.flash, m.failed = sqltext.Printable(p.base)+" is no longer listed", true
 		return nil
 	}
 	return m.loadThen(i, func(m *model) tea.Cmd {
 		m.jumps = m.jumps[:len(m.jumps)-1]
 		t, at := m.tables[i], p.row
 		if p.hasPK {
-			if j := slices.IndexFunc(t.rows, func(r row) bool { return !r.isNew() && r.orig[t.pk] == p.pk }); j >= 0 {
+			if j := slices.IndexFunc(t.Rows, func(r db.Row) bool { return !r.IsNew() && r.Orig[t.PK] == p.pk }); j >= 0 {
 				at = j
 			}
 		}
@@ -208,18 +211,18 @@ func (m *model) jumpBack() tea.Cmd {
 
 // landOnRow shows the row of table i whose key columns hold values, and reads it when
 // the table holds more rows than were loaded. O then returns to from.
-func (m *model) landOnRow(i int, k foreignKey, values []string, from jumpPos) tea.Cmd {
+func (m *model) landOnRow(i int, k db.ForeignKey, values []string, from jumpPos) tea.Cmd {
 	ref := m.tables[i]
-	cols := make([]int, len(k.refColumns))
-	for j, c := range k.refColumns {
-		if cols[j] = slices.Index(ref.columns, c); cols[j] < 0 {
-			m.flash, m.failed = ref.name+" has no column "+cleanCell(c), true
+	cols := make([]int, len(k.RefColumns))
+	for j, c := range k.RefColumns {
+		if cols[j] = slices.Index(ref.Columns, c); cols[j] < 0 {
+			m.flash, m.failed = ref.Name+" has no column "+sqltext.Printable(c), true
 			return nil
 		}
 	}
-	at := slices.IndexFunc(ref.rows, func(r row) bool {
+	at := slices.IndexFunc(ref.Rows, func(r db.Row) bool {
 		for j, c := range cols {
-			if r.isNew() || r.orig[c] != values[j] {
+			if r.IsNew() || r.Orig[c] != values[j] {
 				return false
 			}
 		}
@@ -229,19 +232,19 @@ func (m *model) landOnRow(i int, k foreignKey, values []string, from jumpPos) te
 		m.jumpTo(i, at, cols[0], from)
 		return nil
 	}
-	where := describeMatch(k.refColumns, values)
-	if !ref.capped {
+	where := describeMatch(k.RefColumns, values)
+	if !ref.Capped {
 		m.jumpTo(i, 0, cols[0], from)
-		m.flash, m.failed = "No row in "+ref.name+" has "+where, true
+		m.flash, m.failed = "No row in "+ref.Name+" has "+where, true
 		return nil
 	}
 	if m.running {
 		m.flash, m.failed = "A query is running: wait or press esc to cancel it", true
 		return nil
 	}
-	db := m.db
-	return m.begin("Finding "+where+" in "+ref.name, 30*time.Second, func(ctx context.Context) func(*model) tea.Cmd {
-		found, err := readMatching(ctx, db, ref, cols, values)
+	sess := m.db
+	return m.begin("Finding "+where+" in "+ref.Name, 30*time.Second, func(ctx context.Context) func(*model) tea.Cmd {
+		found, err := readMatching(ctx, sess, ref, cols, values)
 		return func(m *model) tea.Cmd {
 			// The table may have been reread meanwhile, but only a reload replaces m.tables.
 			if i >= len(m.tables) || m.tables[i] != ref {
@@ -249,15 +252,15 @@ func (m *model) landOnRow(i int, k foreignKey, values []string, from jumpPos) te
 			}
 			switch {
 			case err != nil:
-				m.flash, m.failed = "Could not read "+ref.name+": "+oneLine(err), true
+				m.flash, m.failed = "Could not read "+ref.Name+": "+oneLine(err), true
 			case found == nil:
 				m.jumpTo(i, 0, cols[0], from)
-				m.flash, m.failed = "No row in "+ref.name+" has "+where, true
+				m.flash, m.failed = "No row in "+ref.Name+" has "+where, true
 			default:
 				// Past the loaded rows, so it goes last, where reloading drops it again.
-				ref.rows = append(ref.rows, row{cells: found, orig: slices.Clone(found)})
-				m.jumpTo(i, len(ref.rows)-1, cols[0], from)
-				m.flash = fmt.Sprintf("Read the row with %s: it is past the first %d rows, so it is shown last", where, maxRows)
+				ref.Rows = append(ref.Rows, db.Row{Cells: found, Orig: slices.Clone(found)})
+				m.jumpTo(i, len(ref.Rows)-1, cols[0], from)
+				m.flash = fmt.Sprintf("Read the row with %s: it is past the first %d rows, so it is shown last", where, db.MaxRows)
 			}
 			return nil
 		}
@@ -265,23 +268,23 @@ func (m *model) landOnRow(i int, k foreignKey, values []string, from jumpPos) te
 }
 
 // readMatching reads the row of t whose columns cols hold values, or nil if there is none.
-func readMatching(ctx context.Context, db *session, t *dbTable, cols []int, values []string) ([]string, error) {
-	selectCols := make([]string, len(t.columns))
-	for i, c := range t.columns {
-		selectCols[i] = t.d.Quote(c)
+func readMatching(ctx context.Context, sess *db.Session, t *db.Table, cols []int, values []string) ([]string, error) {
+	selectCols := make([]string, len(t.Columns))
+	for i, c := range t.Columns {
+		selectCols[i] = t.Dialect.Quote(c)
 	}
 	conds := make([]string, len(cols))
 	args := make([]any, len(cols))
 	for j, c := range cols {
-		conds[j] = t.d.Quote(t.columns[c]) + " = " + t.d.Placeholder(j+1)
+		conds[j] = t.Dialect.Quote(t.Columns[c]) + " = " + t.Dialect.Placeholder(j+1)
 		args[j] = values[j]
 	}
-	query := fmt.Sprintf("SELECT %s FROM %s WHERE %s LIMIT 1", strings.Join(selectCols, ", "), t.ident(), strings.Join(conds, " AND "))
-	rows, err := db.QueryContext(ctx, query, args...)
+	query := fmt.Sprintf("SELECT %s FROM %s WHERE %s LIMIT 1", strings.Join(selectCols, ", "), t.Ident(), strings.Join(conds, " AND "))
+	rows, err := sess.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
-	_, data, _, err := readRows(rows, 0, nil)
+	_, data, _, err := db.ReadRows(rows, 0, nil)
 	if err != nil || len(data) == 0 {
 		return nil, err
 	}
@@ -292,7 +295,7 @@ func readMatching(ctx context.Context, db *session, t *dbTable, cols []int, valu
 func describeMatch(columns, values []string) string {
 	parts := make([]string, len(columns))
 	for i, c := range columns {
-		parts[i] = cleanCell(c) + " = " + cleanCell(sqlValue(values[i]))
+		parts[i] = sqltext.Printable(c) + " = " + sqltext.Printable(db.SQLValue(values[i]))
 	}
 	return strings.Join(parts, ", ")
 }

@@ -11,6 +11,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"cubby/internal/sqltext"
 )
 
 // cellView is what the cell viewer shows. It is a snapshot, because a query that ends
@@ -32,14 +34,14 @@ type cellView struct {
 // startCellView opens the viewer on the value under the cursor.
 func (m *model) startCellView() {
 	g := m.gridData()
-	if len(g.rows) == 0 || len(g.headers) == 0 {
+	if len(g.Rows) == 0 || len(g.Headers) == 0 {
 		m.flash = "No value to view"
 		return
 	}
-	v := &cellView{column: g.headers[m.colCursor], row: m.rowCursor + 1, value: g.rows[m.rowCursor][m.colCursor]}
-	types := g.types
+	v := &cellView{column: g.Headers[m.colCursor], row: m.rowCursor + 1, value: g.Rows[m.rowCursor][m.colCursor]}
+	types := g.Types
 	if m.tab == 0 {
-		types = m.table().types
+		types = m.table().Types
 	}
 	if m.colCursor < len(types) {
 		v.typ = types[m.colCursor]
@@ -113,7 +115,7 @@ func (m *model) updateCellView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // copyValue writes one value to the clipboard, exactly as the database gave it.
 func (m *model) copyValue(column, value string) tea.Cmd {
 	write := m.clipboard
-	done := "Copied the value of " + cleanCell(column)
+	done := "Copied the value of " + sqltext.Printable(column)
 	return m.spawn(func() tea.Msg { return copiedMsg{done, write(value)} })
 }
 
@@ -136,7 +138,7 @@ func (m *model) viewCellView() string {
 	if v.pretty {
 		about = append(about, "JSON, indented")
 	}
-	title := bold.Render(clip(cleanCell(v.column), width/2)) + muted.Render(clip("  ·  "+strings.Join(about, "  ·  "), width-width/2))
+	title := bold.Render(clip(sqltext.Printable(v.column), width/2)) + muted.Render(clip("  ·  "+strings.Join(about, "  ·  "), width-width/2))
 
 	shown := v.lines[v.top:min(v.top+height, len(v.lines))]
 	lines := []string{title, ""}

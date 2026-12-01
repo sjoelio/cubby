@@ -8,10 +8,13 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 // finishScript shows results as if a run of them had just ended.
-func finishScript(m *model, results ...queryResult) {
+func finishScript(m *model, results ...db.QueryResult) {
 	m.cancel = func() {}
 	m.spawn = func(func() tea.Msg) tea.Cmd { return nil } // there is no server to reload from
 	m.querySeq++
@@ -22,8 +25,8 @@ func finishScript(m *model, results ...queryResult) {
 func TestResultsCanBeSwitched(t *testing.T) {
 	m := offline(t, 120, 30)
 	finishScript(m,
-		queryResult{sql: "select * from users", headers: []string{"email"}, rows: [][]string{{"ann@x"}}},
-		queryResult{sql: "select * from licenses", headers: []string{"seats"}, rows: [][]string{{"12"}, {"13"}}},
+		db.QueryResult{SQL: "select * from users", Headers: []string{"email"}, Rows: [][]string{{"ann@x"}}},
+		db.QueryResult{SQL: "select * from licenses", Headers: []string{"seats"}, Rows: [][]string{{"12"}, {"13"}}},
 	)
 	view := m.View()
 	for _, want := range []string{"Constraints  #1 1 rows  #2 2 rows ", "ann@x", "select * from users"} {
@@ -66,24 +69,24 @@ func TestResultsCanBeSwitched(t *testing.T) {
 
 func TestOneResultListsNoRow(t *testing.T) {
 	m := offline(t, 120, 30)
-	finishScript(m, queryResult{sql: "select 1", headers: []string{"n"}, rows: [][]string{{"1"}}})
+	finishScript(m, db.QueryResult{SQL: "select 1", Headers: []string{"n"}, Rows: [][]string{{"1"}}})
 	if s := m.View(); strings.Contains(s, "select 1") || strings.Contains(s, "#1") || !strings.Contains(s, " Results ") {
 		t.Fatalf("view:\n%s", s)
 	}
 }
 
 func TestFirstResultShown(t *testing.T) {
-	ok := queryResult{sql: "begin", wrote: true}
-	read := queryResult{sql: "select 1", headers: []string{"n"}, rows: [][]string{{"1"}}}
-	bad := queryResult{sql: "nope", wrote: true, err: fmt.Errorf("syntax error")}
+	ok := db.QueryResult{SQL: "begin", Wrote: true}
+	read := db.QueryResult{SQL: "select 1", Headers: []string{"n"}, Rows: [][]string{{"1"}}}
+	bad := db.QueryResult{SQL: "nope", Wrote: true, Err: fmt.Errorf("syntax error")}
 	for _, c := range []struct {
 		name    string
-		results []queryResult
+		results []db.QueryResult
 		want    int
 	}{
-		{"the first grid", []queryResult{ok, read, read}, 1},
-		{"the last when no grid", []queryResult{ok, ok, ok}, 2},
-		{"the failure before any grid", []queryResult{read, bad, {sql: "commit", skipped: true}}, 1},
+		{"the first grid", []db.QueryResult{ok, read, read}, 1},
+		{"the last when no grid", []db.QueryResult{ok, ok, ok}, 2},
+		{"the failure before any grid", []db.QueryResult{read, bad, {SQL: "commit", Skipped: true}}, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m := offline(t, 120, 30)
@@ -97,11 +100,11 @@ func TestFirstResultShown(t *testing.T) {
 
 func TestFailureSaysWhatDidNotRun(t *testing.T) {
 	m := offline(t, 120, 30)
-	m.db.inTx = true
+	m.db.NoteTx(sqltext.Postgres, "BEGIN")
 	finishScript(m,
-		queryResult{sql: "begin", wrote: true},
-		queryResult{sql: "nope", wrote: true, err: fmt.Errorf("syntax error")},
-		queryResult{sql: "rollback", skipped: true},
+		db.QueryResult{SQL: "begin", Wrote: true},
+		db.QueryResult{SQL: "nope", Wrote: true, Err: fmt.Errorf("syntax error")},
+		db.QueryResult{SQL: "rollback", Skipped: true},
 	)
 	for _, want := range []string{"Statement 2 of 3", "syntax error", "1 later statement(s) did not run", "transaction is still open"} {
 		if !strings.Contains(m.resultMsg, want) {
@@ -119,9 +122,9 @@ func TestFailureSaysWhatDidNotRun(t *testing.T) {
 
 func TestManyResultsKeepTheSelectedOneVisible(t *testing.T) {
 	m := offline(t, 70, 18)
-	var results []queryResult
+	var results []db.QueryResult
 	for i := range 40 {
-		results = append(results, queryResult{sql: fmt.Sprintf("select %d", i), headers: []string{"n"}, rows: [][]string{{"1"}}})
+		results = append(results, db.QueryResult{SQL: fmt.Sprintf("select %d", i), Headers: []string{"n"}, Rows: [][]string{{"1"}}})
 	}
 	finishScript(m, results...)
 	for range len(results) {
@@ -148,8 +151,8 @@ func TestResultRowLeavesRoomForRows(t *testing.T) {
 		rows[i] = []string{fmt.Sprint(i)}
 	}
 	finishScript(m,
-		queryResult{sql: "select 1", headers: []string{"n"}, rows: rows},
-		queryResult{sql: "select 2", headers: []string{"n"}, rows: rows},
+		db.QueryResult{SQL: "select 1", Headers: []string{"n"}, Rows: rows},
+		db.QueryResult{SQL: "select 2", Headers: []string{"n"}, Rows: rows},
 	)
 	view := m.View()
 	if h := lipgloss.Height(view); h != 24 {
@@ -189,7 +192,7 @@ func startRun(t *testing.T, m *model, text string) (screen, tea.Cmd) {
 	return m.screen, cmd
 }
 
-func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
+func testScripts(t *testing.T, sc serverCase, c db.Connection, m *model) {
 	begin := map[string]string{"Postgres": "BEGIN", "MySQL": "START TRANSACTION"}[sc.kind]
 	names := func() string { return scalar(t, m, "SELECT COUNT(*) FROM cubby_script") }
 	mustRun(t, m, "DROP TABLE IF EXISTS cubby_script", "CREATE TABLE cubby_script (id INT PRIMARY KEY, name VARCHAR(20))",
@@ -208,11 +211,11 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 		if len(m.results) != 2 || m.resultFailed {
 			t.Fatalf("results %d: %s", len(m.results), m.resultMsg)
 		}
-		if got := m.resultGrid.rows; len(got) != 1 || got[0][0] != "ann" {
+		if got := m.resultGrid.Rows; len(got) != 1 || got[0][0] != "ann" {
 			t.Fatalf("first = %v", got)
 		}
 		press(m, "]")
-		if got := m.resultGrid; len(got.rows) != 2 || got.headers[1] != "name" || got.rows[1][1] != "bob" {
+		if got := m.resultGrid; len(got.Rows) != 2 || got.Headers[1] != "name" || got.Rows[1][1] != "bob" {
 			t.Fatalf("second = %+v", got)
 		}
 	})
@@ -230,8 +233,8 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 
 	t.Run("delete then rollback in one run", func(t *testing.T) {
 		tb := openNamed(t, m, "cubby_script")
-		if len(tb.rows) != 2 {
-			t.Fatalf("rows before: %d", len(tb.rows))
+		if len(tb.Rows) != 2 {
+			t.Fatalf("rows before: %d", len(tb.Rows))
 		}
 		for _, script := range []string{
 			begin + "; DELETE FROM cubby_script; ROLLBACK;",
@@ -247,22 +250,22 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 			if !strings.HasPrefix(m.results[0].msg, "OK in") || !strings.HasPrefix(m.results[2].msg, "OK in") {
 				t.Fatalf("transaction statements: %+v", m.results)
 			}
-			if m.db.inTransaction() {
+			if m.db.InTransaction() {
 				t.Fatal("still in a transaction")
 			}
 			if names() != "2" {
 				t.Fatal("the delete stayed")
 			}
 			// The grid reloaded after the run, inside no transaction.
-			if len(m.table().rows) != 2 {
-				t.Fatalf("grid rows: %d", len(m.table().rows))
+			if len(m.table().Rows) != 2 {
+				t.Fatalf("grid rows: %d", len(m.table().Rows))
 			}
 		}
 	})
 
 	t.Run("delete then select then rollback shows the delete inside", func(t *testing.T) {
 		runSQL(t, m, begin+"; DELETE FROM cubby_script WHERE id = 1; SELECT COUNT(*) FROM cubby_script; ROLLBACK")
-		if m.resultFailed || m.resultIdx != 2 || m.resultGrid.rows[0][0] != "1" {
+		if m.resultFailed || m.resultIdx != 2 || m.resultGrid.Rows[0][0] != "1" {
 			t.Fatalf("selected %d, %+v, %s", m.resultIdx, m.resultGrid, m.resultMsg)
 		}
 		if names() != "2" {
@@ -272,16 +275,16 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 
 	t.Run("delete then commit keeps it", func(t *testing.T) {
 		mustRun(t, m, begin+"; DELETE FROM cubby_script WHERE id = 2; COMMIT")
-		if m.db.inTransaction() || names() != "1" {
-			t.Fatalf("in tx %v, %s rows", m.db.inTransaction(), names())
+		if m.db.InTransaction() || names() != "1" {
+			t.Fatalf("in tx %v, %s rows", m.db.InTransaction(), names())
 		}
 		mustRun(t, m, "INSERT INTO cubby_script VALUES (2, 'bob')")
 	})
 
 	t.Run("a transaction stays open across runs", func(t *testing.T) {
 		mustRun(t, m, begin+"; DELETE FROM cubby_script")
-		if !m.db.inTransaction() || !strings.Contains(m.viewTitle(), "transaction open") {
-			t.Fatalf("in tx %v, title %s", m.db.inTransaction(), m.viewTitle())
+		if !m.db.InTransaction() || !strings.Contains(m.viewTitle(), "transaction open") {
+			t.Fatalf("in tx %v, title %s", m.db.InTransaction(), m.viewTitle())
 		}
 		if names() != "0" {
 			t.Fatal("the delete is not visible in its transaction")
@@ -308,12 +311,12 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 		if m.results[3].short != "not run" || m.results[4].short != "not run" {
 			t.Fatalf("results %+v", m.results)
 		}
-		if !m.db.inTransaction() || !strings.Contains(m.viewTitle(), "transaction open") {
+		if !m.db.InTransaction() || !strings.Contains(m.viewTitle(), "transaction open") {
 			t.Fatal("the open transaction is not shown")
 		}
 		mustRun(t, m, "ROLLBACK")
-		if m.db.inTransaction() || names() != "2" {
-			t.Fatalf("in tx %v, %s rows", m.db.inTransaction(), names())
+		if m.db.InTransaction() || names() != "2" {
+			t.Fatalf("in tx %v, %s rows", m.db.InTransaction(), names())
 		}
 	})
 
@@ -328,7 +331,7 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 	t.Run("a capped result cannot let a later statement escape the transaction", func(t *testing.T) {
 		runSQL(t, m, begin+"; DELETE FROM cubby_script WHERE id = 1; "+sc.longQuery+"; DELETE FROM cubby_script WHERE id = 2; COMMIT")
 		// Stopping the rows may end the session. The rest must then fail, not autocommit.
-		if m.db.inTransaction() {
+		if m.db.InTransaction() {
 			runSQL(t, m, "ROLLBACK")
 		}
 		if got := names(); got != "2" {
@@ -347,11 +350,11 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 		if fresh.resultFailed || len(fresh.results) != 2 {
 			t.Fatalf("%d results: %s", len(fresh.results), fresh.resultMsg)
 		}
-		if len(fresh.resultGrid.rows) != maxRows {
-			t.Fatalf("first has %d rows", len(fresh.resultGrid.rows))
+		if len(fresh.resultGrid.Rows) != db.MaxRows {
+			t.Fatalf("first has %d rows", len(fresh.resultGrid.Rows))
 		}
 		press(fresh, "]")
-		if fresh.resultGrid.rows[0][0] != "42" {
+		if fresh.resultGrid.Rows[0][0] != "42" {
 			t.Fatalf("second = %+v", fresh.resultGrid)
 		}
 	})
@@ -371,7 +374,7 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 		case <-time.After(20 * time.Second):
 			t.Fatal("did not stop")
 		}
-		if len(m.results) != 3 || m.results[0].grid.rows[0][0] != "7" || !m.results[1].failed || m.results[2].short != "not run" {
+		if len(m.results) != 3 || m.results[0].grid.Rows[0][0] != "7" || !m.results[1].failed || m.results[2].short != "not run" {
 			t.Fatalf("results %+v", m.results)
 		}
 		if names() != "2" {
@@ -404,8 +407,8 @@ func testScripts(t *testing.T, sc serverCase, c connection, m *model) {
 				t.Fatalf("failed %v: %s", m.resultFailed, m.resultMsg)
 			}
 			mustRun(t, m, "COMMIT")
-			if m.db.inTransaction() || names() != "2" {
-				t.Fatalf("in tx %v, %s rows", m.db.inTransaction(), names())
+			if m.db.InTransaction() || names() != "2" {
+				t.Fatalf("in tx %v, %s rows", m.db.InTransaction(), names())
 			}
 		})
 	}

@@ -9,6 +9,8 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/db"
 )
 
 var (
@@ -58,19 +60,19 @@ func (m *model) editConnection(i int) tea.Cmd {
 	if i == m.activeConn && m.refuseSwitch("editing the connection") {
 		return nil
 	}
-	if db := c.session(); db != nil && db.inTransaction() {
-		m.flash, m.failed = "A transaction is open on "+c.name+": run COMMIT or ROLLBACK first", true
+	if sess := c.Session(); sess != nil && sess.InTransaction() {
+		m.flash, m.failed = "A transaction is open on "+c.Name+": run COMMIT or ROLLBACK first", true
 		return nil
 	}
 	cmd := m.openForm()
 	for input, value := range map[int]string{
-		inName: c.name, inHost: c.host, inPort: c.port, inUser: c.user, inPass: c.password,
-		inDB: c.database, inOpts: c.options, inSSH: c.ssh,
+		inName: c.Name, inHost: c.Host, inPort: c.Port, inUser: c.User, inPass: c.Password,
+		inDB: c.Database, inOpts: c.Options, inSSH: c.SSH,
 	} {
 		m.form[input].SetValue(value)
 	}
-	m.formType = max(slices.Index(connTypes, c.kind), 0)
-	m.formReadOnly, m.formEdit = c.readOnly, i
+	m.formType = max(slices.Index(connTypes, c.Kind), 0)
+	m.formReadOnly, m.formEdit = c.ReadOnly, i
 	return cmd
 }
 
@@ -80,12 +82,12 @@ func (m *model) saveEdit() {
 	i := m.formEdit
 	old, c := m.conns[i], m.formConnection()
 	renamed := old
-	renamed.name, renamed.db, renamed.opened, renamed.connected = c.name, nil, nil, false
-	text := "Saved " + c.name
+	renamed.Name, renamed.DB, renamed.Opened, renamed.Connected = c.Name, nil, nil, false
+	text := "Saved " + c.Name
 	if renamed == c {
-		c.db, c.opened, c.connected = old.db, old.opened, old.connected
-	} else if old.db != nil {
-		old.close()
+		c.DB, c.Opened, c.Connected = old.DB, old.Opened, old.Connected
+	} else if old.DB != nil {
+		old.Close()
 		if i == m.activeConn {
 			m.leaveConnection()
 		}
@@ -139,30 +141,30 @@ func (m *model) validateForm() string {
 	if strings.TrimSpace(m.form[inHost].Value()) == "" {
 		return "Host is required"
 	}
-	if _, _, err := connectionDSN(m.formConnection()); err != nil {
+	if _, _, err := db.ConnectionDSN(m.formConnection()); err != nil {
 		return oneLine(err)
 	}
 	return ""
 }
 
 // formConnection builds a connection from the form's current values.
-func (m *model) formConnection() connection {
+func (m *model) formConnection() db.Connection {
 	value := func(i int) string { return strings.TrimSpace(m.form[i].Value()) }
-	c := connection{
-		name:     value(inName),
-		kind:     connTypes[m.formType],
-		host:     value(inHost),
-		port:     value(inPort),
-		user:     value(inUser),
-		database: value(inDB),
-		options:  value(inOpts),
-		ssh:      value(inSSH),
-		readOnly: m.formReadOnly,
+	c := db.Connection{
+		Name:     value(inName),
+		Kind:     connTypes[m.formType],
+		Host:     value(inHost),
+		Port:     value(inPort),
+		User:     value(inUser),
+		Database: value(inDB),
+		Options:  value(inOpts),
+		SSH:      value(inSSH),
+		ReadOnly: m.formReadOnly,
 		// Spaces can be part of a password.
-		password: m.form[inPass].Value(),
+		Password: m.form[inPass].Value(),
 	}
-	if c.port == "" {
-		c.port = connPorts[m.formType]
+	if c.Port == "" {
+		c.Port = connPorts[m.formType]
 	}
 	return c
 }
@@ -188,7 +190,7 @@ func (m *model) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		c := m.formConnection()
 		m.formMsg = ""
 		return m, m.begin("Testing connection", 30*time.Second, func(ctx context.Context) func(*model) tea.Cmd {
-			err := testConnection(ctx, c)
+			err := db.CheckConnection(ctx, c)
 			return func(m *model) tea.Cmd {
 				if err != nil {
 					m.formMsg, m.formOK = oneLine(err), false
@@ -212,7 +214,7 @@ func (m *model) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.focus = focusSidebar
 		m.selectConnRow(len(m.conns) - 1)
 		note := m.persistConns()
-		m.flash, m.failed = "Added "+m.conns[len(m.conns)-1].name+": press enter to connect"+note, note != ""
+		m.flash, m.failed = "Added "+m.conns[len(m.conns)-1].Name+": press enter to connect"+note, note != ""
 		return m, nil
 	}
 	if m.formPos == formTypePos {

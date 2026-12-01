@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 
 	"github.com/zalando/go-keyring"
+
+	"cubby/internal/db"
 )
 
 // savedConnection is one connection as stored on disk. The password is in the OS
@@ -37,8 +39,8 @@ const legacyName = "dbtui"
 // secretKey is the keychain account that holds connection c's password. It is made of
 // the settings that pick the server and the user, so an item that the file no longer
 // matches can never send its password to another server.
-func secretKey(c connection) string {
-	key, _ := json.Marshal([]string{c.name, c.kind, c.host, c.port, c.user, c.database})
+func secretKey(c db.Connection) string {
+	key, _ := json.Marshal([]string{c.Name, c.Kind, c.Host, c.Port, c.User, c.Database})
 	return string(key)
 }
 
@@ -70,7 +72,7 @@ func moveLegacyDir(path string) error {
 // loadConnections reads the saved connections, with their passwords from the keychain.
 // A missing file means none are saved. It also returns the passwords that it read from
 // the keychain, by secretKey. A keychain item that is gone leaves its password empty.
-func loadConnections(path string) ([]connection, map[string]string, error) {
+func loadConnections(path string) ([]db.Connection, map[string]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil
@@ -82,12 +84,12 @@ func loadConnections(path string) ([]connection, map[string]string, error) {
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
-	conns := make([]connection, len(saved))
+	conns := make([]db.Connection, len(saved))
 	held := map[string]string{}
 	for i, s := range saved {
-		conns[i] = connection{
-			name: s.Name, kind: s.Kind, host: s.Host, port: s.Port,
-			user: s.User, password: s.Password, database: s.Database, options: s.Options, ssh: s.SSH, readOnly: s.ReadOnly,
+		conns[i] = db.Connection{
+			Name: s.Name, Kind: s.Kind, Host: s.Host, Port: s.Port,
+			User: s.User, Password: s.Password, Database: s.Database, Options: s.Options, SSH: s.SSH, ReadOnly: s.ReadOnly,
 		}
 		if !s.Keychain {
 			continue
@@ -98,14 +100,14 @@ func loadConnections(path string) ([]connection, map[string]string, error) {
 			// An item saved under the old name is used, but is not held, so
 			// restoreConns moves it.
 			if password, err := keyring.Get(legacyName, key); err == nil {
-				conns[i].password = password
+				conns[i].Password = password
 			}
 			continue
 		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("keychain: %w", err)
 		}
-		conns[i].password, held[key] = password, password
+		conns[i].Password, held[key] = password, password
 	}
 	return conns, held, nil
 }
@@ -123,24 +125,24 @@ func (e keychainError) Error() string {
 // afterwards. An item is removed only once the file no longer needs it, so a failed
 // write leaves the old file working. If the keychain fails, the passwords go into the
 // file, and the error is a keychainError.
-func saveConnections(path string, conns []connection, held map[string]string) (map[string]string, error) {
+func saveConnections(path string, conns []db.Connection, held map[string]string) (map[string]string, error) {
 	saved := make([]savedConnection, len(conns))
 	want := map[string]string{}
 	for i, c := range conns {
 		saved[i] = savedConnection{
-			Name: c.name, Kind: c.kind, Host: c.host, Port: c.port,
-			User: c.user, Password: c.password, Database: c.database, Options: c.options, SSH: c.ssh, ReadOnly: c.readOnly,
+			Name: c.Name, Kind: c.Kind, Host: c.Host, Port: c.Port,
+			User: c.User, Password: c.Password, Database: c.Database, Options: c.Options, SSH: c.SSH, ReadOnly: c.ReadOnly,
 		}
-		if c.password == "" {
+		if c.Password == "" {
 			continue
 		}
 		// Two connections with the same key but different passwords cannot share an
 		// item, so the later one keeps its password in the file.
 		key := secretKey(c)
-		if p, ok := want[key]; ok && p != c.password {
+		if p, ok := want[key]; ok && p != c.Password {
 			continue
 		}
-		want[key] = c.password
+		want[key] = c.Password
 		saved[i].Password, saved[i].Keychain = "", true
 	}
 	now := map[string]string{}
@@ -159,7 +161,7 @@ func saveConnections(path string, conns []connection, held map[string]string) (m
 	}
 	if kerr != nil {
 		for i, c := range conns {
-			saved[i].Password, saved[i].Keychain = c.password, false
+			saved[i].Password, saved[i].Keychain = c.Password, false
 		}
 	}
 	data, err := json.MarshalIndent(saved, "", "  ")
@@ -248,7 +250,7 @@ func (m *model) restoreConns(path string) {
 	// A password that is not in the keychain yet, as in a file from before it was
 	// used, or one saved under the old name, moves there now.
 	for _, c := range conns {
-		if _, ok := held[secretKey(c)]; c.password != "" && !ok {
+		if _, ok := held[secretKey(c)]; c.Password != "" && !ok {
 			if note := m.persistConns(); note != "" {
 				m.flash, m.failed = m.flash+note, true
 				return

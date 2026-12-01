@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/sqltext"
 )
 
 // Layout.
@@ -53,19 +55,19 @@ func (m *model) viewTitle() string {
 	c := m.conns[m.activeConn]
 	title := " " + logo
 	// First, so that a long name cannot push it off the screen.
-	if m.db != nil && m.db.inTransaction() {
+	if m.db != nil && m.db.InTransaction() {
 		title += muted.Render("  ·  ") + lipgloss.NewStyle().Foreground(cAmber).Bold(true).Render("transaction open")
 	}
-	title += muted.Render("  ·  ") + fg.Render(c.name) + muted.Render("  ·  "+c.kind)
-	if c.database != "" {
-		title += muted.Render("  ·  " + c.database)
+	title += muted.Render("  ·  ") + fg.Render(c.Name) + muted.Render("  ·  "+c.Kind)
+	if c.Database != "" {
+		title += muted.Render("  ·  " + c.Database)
 	}
 	if m.db != nil {
-		if s := m.db.database; s != "" {
-			title += muted.Render("  ·  ") + fg.Render(cleanCell(s))
+		if s := m.db.Database; s != "" {
+			title += muted.Render("  ·  ") + fg.Render(sqltext.Printable(s))
 		}
-		if s := m.db.selectedSchema(); s != "" {
-			title += muted.Render("  ·  ") + fg.Render(cleanCell(s))
+		if s := m.db.SelectedSchema(); s != "" {
+			title += muted.Render("  ·  ") + fg.Render(sqltext.Printable(s))
 		}
 	}
 	return lipgloss.NewStyle().MaxWidth(m.w).Render(title)
@@ -75,7 +77,7 @@ func (m *model) viewStatus() string {
 	key := func(k, label string) string {
 		return lipgloss.NewStyle().Foreground(cCyan).Bold(true).Render(k) + muted.Render(" "+label)
 	}
-	edits, inserts, deletes := m.table().counts()
+	edits, inserts, deletes := m.table().Counts()
 	if m.tab == resultsTab {
 		edits, inserts, deletes = 0, 0, 0
 		if r := m.shownResult(); r != nil {
@@ -101,7 +103,7 @@ func (m *model) viewStatus() string {
 		left = " " + lipgloss.NewStyle().Foreground(cAmber).Render("Running: press esc to cancel")
 	}
 	if m.busy != "" {
-		left = " " + lipgloss.NewStyle().Foreground(cAmber).Render(clip(cleanCell(m.busy)+": press esc to cancel", m.w-2))
+		left = " " + lipgloss.NewStyle().Foreground(cAmber).Render(clip(sqltext.Printable(m.busy)+": press esc to cancel", m.w-2))
 	}
 	var hints []string
 	switch {
@@ -147,7 +149,7 @@ func (m *model) viewStatus() string {
 			hints = append([]string{key("O", "back")}, hints...)
 		}
 		if k, ok := m.cursorKey(); ok {
-			hints = append([]string{key("o", "go to "+cleanCell(k.refTable))}, hints...)
+			hints = append([]string{key("o", "go to "+sqltext.Printable(k.RefTable))}, hints...)
 		}
 	}
 	// Drop hints from the end when they do not fit next to the status text.

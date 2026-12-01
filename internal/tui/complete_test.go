@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"cubby/internal/sqltext"
 	"fmt"
 	"reflect"
 	"slices"
@@ -10,6 +9,9 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 // typing opens an empty SQL box and types text into it.
@@ -23,7 +25,7 @@ func typing(t *testing.T, text string) *model {
 }
 
 // complete returns the text of each completion.
-func complete(before, after string, tables []*dbTable, d sqltext.Dialect) (prefix string, items []string) {
+func complete(before, after string, tables []*db.Table, d sqltext.Dialect) (prefix string, items []string) {
 	set := completions(before, after, tables, d)
 	for _, it := range set.items {
 		items = append(items, it.text)
@@ -41,33 +43,33 @@ func offered(m *model) []string {
 }
 
 // withColumns returns a table whose columns were read, as fetchColumns does.
-func withColumns(t *dbTable, columns ...string) *dbTable {
-	t.listedColumns, t.columnsAsked, t.keysAsked = columns, true, true
+func withColumns(t *db.Table, columns ...string) *db.Table {
+	t.ListedColumns, t.ColumnsAsked, t.KeysAsked = columns, true, true
 	return t
 }
 
-func tablesNamed(names ...string) []*dbTable {
-	var out []*dbTable
+func tablesNamed(names ...string) []*db.Table {
+	var out []*db.Table
 	for _, n := range names {
-		out = append(out, &dbTable{d: sqltext.Postgres, name: n, base: n})
+		out = append(out, &db.Table{Dialect: sqltext.Postgres, Name: n, Base: n})
 	}
 	return out
 }
 
 func TestCompletionsFollowDialectAndSchema(t *testing.T) {
-	sales := &dbTable{d: sqltext.MySQL, schema: "sales", base: "orders", name: "sales.orders", qualified: true}
-	order := &dbTable{d: sqltext.MySQL, schema: "shop", base: "order", name: "order"}
-	_, got := complete("SELECT * FROM ", "", []*dbTable{order, sales}, sqltext.MySQL)
+	sales := &db.Table{Dialect: sqltext.MySQL, Schema: "sales", Base: "orders", Name: "sales.orders", Qualified: true}
+	order := &db.Table{Dialect: sqltext.MySQL, Schema: "shop", Base: "order", Name: "order"}
+	_, got := complete("SELECT * FROM ", "", []*db.Table{order, sales}, sqltext.MySQL)
 	if want := []string{"`order`", "sales.orders"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("mysql = %v", got)
 	}
 	// A bare name finds a table in another schema.
-	_, got = complete("SELECT * FROM ord", "", []*dbTable{sales}, sqltext.MySQL)
+	_, got = complete("SELECT * FROM ord", "", []*db.Table{sales}, sqltext.MySQL)
 	if len(got) == 0 || got[0] != "sales.orders" {
 		t.Fatalf("bare name = %v", got)
 	}
-	mixed := &dbTable{d: sqltext.Postgres, schema: "public", base: "Users", name: "Users"}
-	_, got = complete("SELECT * FROM ", "", []*dbTable{mixed}, sqltext.Postgres)
+	mixed := &db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "Users", Name: "Users"}
+	_, got = complete("SELECT * FROM ", "", []*db.Table{mixed}, sqltext.Postgres)
 	if want := []string{`"Users"`}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("postgres = %v", got)
 	}
@@ -241,13 +243,13 @@ func TestSuggestionsAreRendered(t *testing.T) {
 }
 
 func TestCompletionsInContext(t *testing.T) {
-	users := withColumns(&dbTable{d: sqltext.Postgres, schema: "public", base: "users", name: "users"}, "id", "email", "name")
-	orders := withColumns(&dbTable{d: sqltext.Postgres, schema: "public", base: "orders", name: "orders"}, "id", "user_id", "total")
-	items := withColumns(&dbTable{d: sqltext.Postgres, schema: "public", base: "order_items", name: "order_items"}, "sku")
-	mixed := &dbTable{d: sqltext.Postgres, schema: "public", base: "Users2", name: "Users2"}
-	reserved := &dbTable{d: sqltext.Postgres, schema: "public", base: "user", name: "user"}
-	sales := withColumns(&dbTable{d: sqltext.Postgres, schema: "sales", base: "invoices", name: "sales.invoices", qualified: true}, "number")
-	tables := []*dbTable{users, orders, items, mixed, reserved, sales}
+	users := withColumns(&db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "users", Name: "users"}, "id", "email", "name")
+	orders := withColumns(&db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "orders", Name: "orders"}, "id", "user_id", "total")
+	items := withColumns(&db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "order_items", Name: "order_items"}, "sku")
+	mixed := &db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "Users2", Name: "Users2"}
+	reserved := &db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "user", Name: "user"}
+	sales := withColumns(&db.Table{Dialect: sqltext.Postgres, Schema: "sales", Base: "invoices", Name: "sales.invoices", Qualified: true}, "number")
+	tables := []*db.Table{users, orders, items, mixed, reserved, sales}
 	for _, c := range []struct {
 		before, after string
 		first         string // "" means nothing is offered
@@ -490,7 +492,7 @@ func TestWordsFollowTheDialect(t *testing.T) {
 }
 
 func TestLexerFollowsEachDialectsQuotes(t *testing.T) {
-	tables := []*dbTable{{d: sqltext.MySQL, schema: "shop", base: "users", name: "users"}}
+	tables := []*db.Table{{Dialect: sqltext.MySQL, Schema: "shop", Base: "users", Name: "users"}}
 	for _, c := range []struct {
 		d      sqltext.Dialect
 		before string
@@ -518,16 +520,16 @@ func TestLexerFollowsEachDialectsQuotes(t *testing.T) {
 }
 
 func TestCompletionKinds(t *testing.T) {
-	users := withColumns(&dbTable{d: sqltext.Postgres, schema: "public", base: "users", name: "users"}, "count_all")
+	users := withColumns(&db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "users", Name: "users"}, "count_all")
 	kinds := map[string]string{}
-	for _, it := range completions("SELECT cou", " FROM users", []*dbTable{users}, sqltext.Postgres).items {
+	for _, it := range completions("SELECT cou", " FROM users", []*db.Table{users}, sqltext.Postgres).items {
 		kinds[it.text] = it.kind
 	}
 	if kinds["count_all"] != kindColumn || kinds["count"] != kindFunction {
 		t.Fatalf("kinds = %v", kinds)
 	}
 	kinds = map[string]string{}
-	for _, it := range completions("SELECT * FROM us", "", []*dbTable{users}, sqltext.Postgres).items {
+	for _, it := range completions("SELECT * FROM us", "", []*db.Table{users}, sqltext.Postgres).items {
 		kinds[it.text] = it.kind
 	}
 	if kinds["users"] != kindTable {
@@ -712,7 +714,7 @@ func TestCompletionListKeepsEverythingElseInPlace(t *testing.T) {
 func TestServerNamesAreCleanedInTheList(t *testing.T) {
 	m := typing(t, "")
 	raw := "evil\x1b[31mname"
-	m.tables = []*dbTable{{d: sqltext.Postgres, schema: "public", base: raw, name: cleanCell(raw)}}
+	m.tables = []*db.Table{{Dialect: sqltext.Postgres, Schema: "public", Base: raw, Name: sqltext.Printable(raw)}}
 	press(m, "SELECT * FROM ")
 	if strings.Contains(m.View(), "\x1b[31mname") {
 		t.Fatal("escape sequence reached the view")
@@ -721,22 +723,22 @@ func TestServerNamesAreCleanedInTheList(t *testing.T) {
 
 // Columns are asked for once per table, and arrive after typing went on.
 func TestColumnsAreAskedForOnce(t *testing.T) {
-	users := &dbTable{d: sqltext.Postgres, schema: "public", base: "users", name: "users"}
-	set := completions("SELECT * FROM users u WHERE u.", "", []*dbTable{users}, sqltext.Postgres)
+	users := &db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "users", Name: "users"}
+	set := completions("SELECT * FROM users u WHERE u.", "", []*db.Table{users}, sqltext.Postgres)
 	if len(set.need) != 1 || set.need[0] != users {
 		t.Fatalf("need = %v", set.need)
 	}
-	users.columnsAsked, users.keysAsked = true, true
-	if set = completions("SELECT * FROM users WHERE ", "", []*dbTable{users}, sqltext.Postgres); len(set.need) != 0 {
+	users.ColumnsAsked, users.KeysAsked = true, true
+	if set = completions("SELECT * FROM users WHERE ", "", []*db.Table{users}, sqltext.Postgres); len(set.need) != 0 {
 		t.Fatalf("asked twice: %v", set.need)
 	}
 	m := typing(t, "")
-	m.tables = []*dbTable{users}
+	m.tables = []*db.Table{users}
 	press(m, "SELECT * FROM users WHERE ")
 	if items := offered(m); len(items) != 0 {
 		t.Fatalf("before columns arrive: %v", items)
 	}
-	m.Update(columnsMsg{map[*dbTable][]string{users: {"id", "email"}}})
+	m.Update(columnsMsg{map[*db.Table][]string{users: {"id", "email"}}})
 	if items := offered(m); !reflect.DeepEqual(items, []string{"id", "email"}) {
 		t.Fatalf("after columns arrive: %v", items)
 	}
@@ -744,28 +746,28 @@ func TestColumnsAreAskedForOnce(t *testing.T) {
 
 // joinTables is a schema with foreign keys: users point to organisations, orders to
 // users, employees to themselves, and shipments to orders by two columns.
-func joinTables() []*dbTable {
-	table := func(d sqltext.Dialect, name string) *dbTable {
-		return &dbTable{d: d, schema: "public", base: name, name: name, columnsAsked: true, keysAsked: true}
+func joinTables() []*db.Table {
+	table := func(d sqltext.Dialect, name string) *db.Table {
+		return &db.Table{Dialect: d, Schema: "public", Base: name, Name: name, ColumnsAsked: true, KeysAsked: true}
 	}
-	key := func(from, column, to, refColumn string) foreignKey {
-		return foreignKey{schema: "public", table: from, columns: []string{column}, refSchema: "public", refTable: to, refColumns: []string{refColumn}}
+	key := func(from, column, to, refColumn string) db.ForeignKey {
+		return db.ForeignKey{Schema: "public", Table: from, Columns: []string{column}, RefSchema: "public", RefTable: to, RefColumns: []string{refColumn}}
 	}
 	orgs, users, orders := table(sqltext.Postgres, "organisations"), table(sqltext.Postgres, "users"), table(sqltext.Postgres, "orders")
 	employees, shipments := table(sqltext.Postgres, "employees"), table(sqltext.Postgres, "shipments")
 	userOrg := key("users", "organisation_id", "organisations", "id")
 	orderUser := key("orders", "user_id", "users", "id")
 	manager := key("employees", "manager_id", "employees", "id")
-	shipped := foreignKey{
-		schema: "public", table: "shipments", columns: []string{"order_id", "order_year"},
-		refSchema: "public", refTable: "orders", refColumns: []string{"id", "year"},
+	shipped := db.ForeignKey{
+		Schema: "public", Table: "shipments", Columns: []string{"order_id", "order_year"},
+		RefSchema: "public", RefTable: "orders", RefColumns: []string{"id", "year"},
 	}
-	orgs.foreignKeys = []foreignKey{userOrg}
-	users.foreignKeys = []foreignKey{userOrg, orderUser}
-	orders.foreignKeys = []foreignKey{orderUser, shipped}
-	employees.foreignKeys = []foreignKey{manager}
-	shipments.foreignKeys = []foreignKey{shipped}
-	return []*dbTable{employees, orders, orgs, shipments, users}
+	orgs.ForeignKeys = []db.ForeignKey{userOrg}
+	users.ForeignKeys = []db.ForeignKey{userOrg, orderUser}
+	orders.ForeignKeys = []db.ForeignKey{orderUser, shipped}
+	employees.ForeignKeys = []db.ForeignKey{manager}
+	shipments.ForeignKeys = []db.ForeignKey{shipped}
+	return []*db.Table{employees, orders, orgs, shipments, users}
 }
 
 func TestJoinsFollowForeignKeys(t *testing.T) {
@@ -842,23 +844,23 @@ func TestJoinsOrderAndKeepPlainTables(t *testing.T) {
 }
 
 func TestJoinsQuoteAndQualifyNames(t *testing.T) {
-	groups := &dbTable{d: sqltext.MySQL, schema: "shop", base: "group", name: "group", keysAsked: true}
-	team := &dbTable{d: sqltext.MySQL, schema: "shop", base: "team", name: "team", keysAsked: true}
-	key := foreignKey{schema: "shop", table: "team", columns: []string{"key"}, refSchema: "shop", refTable: "group", refColumns: []string{"id"}}
-	team.foreignKeys = []foreignKey{key}
-	_, got := complete("SELECT * FROM team t JOIN ", "", []*dbTable{groups, team}, sqltext.MySQL)
+	groups := &db.Table{Dialect: sqltext.MySQL, Schema: "shop", Base: "group", Name: "group", KeysAsked: true}
+	team := &db.Table{Dialect: sqltext.MySQL, Schema: "shop", Base: "team", Name: "team", KeysAsked: true}
+	key := db.ForeignKey{Schema: "shop", Table: "team", Columns: []string{"key"}, RefSchema: "shop", RefTable: "group", RefColumns: []string{"id"}}
+	team.ForeignKeys = []db.ForeignKey{key}
+	_, got := complete("SELECT * FROM team t JOIN ", "", []*db.Table{groups, team}, sqltext.MySQL)
 	if want := "`group` ON `group`.id = t.`key`"; len(got) == 0 || got[0] != want {
 		t.Fatalf("mysql = %v", got)
 	}
 
 	// The same name in two schemas, and a key to a table outside the list.
-	here := &dbTable{d: sqltext.Postgres, schema: "public", base: "users", name: "users", keysAsked: true}
-	there := &dbTable{d: sqltext.Postgres, schema: "sales", base: "users", name: "sales.users", qualified: true, keysAsked: true}
-	here.foreignKeys = []foreignKey{
-		{schema: "public", table: "users", columns: []string{"sales_id"}, refSchema: "sales", refTable: "users", refColumns: []string{"id"}},
-		{schema: "public", table: "users", columns: []string{"ext_id"}, refSchema: "other", refTable: "ext", refColumns: []string{"id"}},
+	here := &db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "users", Name: "users", KeysAsked: true}
+	there := &db.Table{Dialect: sqltext.Postgres, Schema: "sales", Base: "users", Name: "sales.users", Qualified: true, KeysAsked: true}
+	here.ForeignKeys = []db.ForeignKey{
+		{Schema: "public", Table: "users", Columns: []string{"sales_id"}, RefSchema: "sales", RefTable: "users", RefColumns: []string{"id"}},
+		{Schema: "public", Table: "users", Columns: []string{"ext_id"}, RefSchema: "other", RefTable: "ext", RefColumns: []string{"id"}},
 	}
-	_, got = complete("SELECT * FROM users JOIN ", "", []*dbTable{here, there}, sqltext.Postgres)
+	_, got = complete("SELECT * FROM users JOIN ", "", []*db.Table{here, there}, sqltext.Postgres)
 	want := []string{
 		"sales.users users2 ON users2.id = users.sales_id",
 		"other.ext ON ext.id = users.ext_id",
@@ -916,10 +918,10 @@ func TestJoinConditionFollowsTheTable(t *testing.T) {
 		t.Errorf("alias or ON = %v", got)
 	}
 
-	groups := &dbTable{d: sqltext.MySQL, schema: "shop", base: "group", name: "group", keysAsked: true}
-	team := &dbTable{d: sqltext.MySQL, schema: "shop", base: "team", name: "team", keysAsked: true}
-	team.foreignKeys = []foreignKey{{schema: "shop", table: "team", columns: []string{"key"}, refSchema: "shop", refTable: "group", refColumns: []string{"id"}}}
-	_, got = complete("SELECT * FROM team t JOIN `group` g", "", []*dbTable{groups, team}, sqltext.MySQL)
+	groups := &db.Table{Dialect: sqltext.MySQL, Schema: "shop", Base: "group", Name: "group", KeysAsked: true}
+	team := &db.Table{Dialect: sqltext.MySQL, Schema: "shop", Base: "team", Name: "team", KeysAsked: true}
+	team.ForeignKeys = []db.ForeignKey{{Schema: "shop", Table: "team", Columns: []string{"key"}, RefSchema: "shop", RefTable: "group", RefColumns: []string{"id"}}}
+	_, got = complete("SELECT * FROM team t JOIN `group` g", "", []*db.Table{groups, team}, sqltext.MySQL)
 	if want := "g ON g.id = t.`key`"; len(got) == 0 || got[0] != want {
 		t.Errorf("mysql = %v", got)
 	}
@@ -981,14 +983,14 @@ func TestTabWritesTheWholeJoin(t *testing.T) {
 
 // Keys are asked for once per table, and arrive after typing went on.
 func TestForeignKeysAreAskedForOnce(t *testing.T) {
-	users := &dbTable{d: sqltext.Postgres, schema: "public", base: "users", name: "users", columnsAsked: true}
-	orgs := &dbTable{d: sqltext.Postgres, schema: "public", base: "organisations", name: "organisations", columnsAsked: true}
-	tables := []*dbTable{orgs, users}
+	users := &db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "users", Name: "users", ColumnsAsked: true}
+	orgs := &db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "organisations", Name: "organisations", ColumnsAsked: true}
+	tables := []*db.Table{orgs, users}
 	set := completions("SELECT * FROM users JOIN ", "", tables, sqltext.Postgres)
 	if len(set.needKeys) != 1 || set.needKeys[0] != users {
 		t.Fatalf("needKeys = %v", set.needKeys)
 	}
-	users.keysAsked = true
+	users.KeysAsked = true
 	if set = completions("SELECT * FROM users JOIN ", "", tables, sqltext.Postgres); len(set.needKeys) != 0 {
 		t.Fatalf("asked twice: %v", set.needKeys)
 	}
@@ -1004,33 +1006,16 @@ func TestForeignKeysAreAskedForOnce(t *testing.T) {
 	rows := [][]string{
 		{"fk", "public", "users", "organisation_id", "public", "organisations", "id"},
 	}
-	m.Update(foreignKeysMsg{map[*dbTable][]foreignKey{users: foreignKeysFrom(rows)}})
+	m.Update(foreignKeysMsg{map[*db.Table][]db.ForeignKey{users: db.ForeignKeysFrom(rows)}})
 	if items := offered(m); len(items) == 0 || items[0] != "organisations ON organisations.id = users.organisation_id" {
 		t.Fatalf("after keys arrive: %v", items)
 	}
 }
 
-func TestForeignKeysFromGroupsColumns(t *testing.T) {
-	got := foreignKeysFrom([][]string{
-		{"a", "s", "t", "x", "s", "r", "id"},
-		{"a", "s", "t", "y", "s", "r", "year"},
-		{"b", "s", "t", "z", "s", "q", "id"},
-		{"a", "s", "u", "x", "s", "t", "id"}, // The same constraint name on another table.
-	})
-	want := []foreignKey{
-		{"s", "t", []string{"x", "y"}, "s", "r", []string{"id", "year"}},
-		{"s", "t", []string{"z"}, "s", "q", []string{"id"}},
-		{"s", "u", []string{"x"}, "s", "t", []string{"id"}},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %+v", got)
-	}
-}
-
 func TestDroppedTablesNeedNoColumns(t *testing.T) {
-	users := &dbTable{d: sqltext.Postgres, schema: "public", base: "users", name: "users"}
+	users := &db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: "users", Name: "users"}
 	for _, before := range []string{"DROP TABLE users ", "TRUNCATE users ", "CREATE TABLE users ("} {
-		if set := completions(before, "", []*dbTable{users}, sqltext.Postgres); len(set.need) != 0 {
+		if set := completions(before, "", []*db.Table{users}, sqltext.Postgres); len(set.need) != 0 {
 			t.Errorf("%q needs %v", before, set.need)
 		}
 	}

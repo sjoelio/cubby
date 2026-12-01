@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"cubby/internal/sqltext"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +9,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 func (m *model) updateSave(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -26,17 +28,17 @@ func (m *model) updateSave(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *model) viewSave() string {
 	var stmts []string
 	for _, c := range m.saving.changes {
-		stmts = append(stmts, c.preview)
+		stmts = append(stmts, c.Preview)
 	}
 	limit := max(m.h-10, 1)
 	width := max(m.w-10, 20)
-	lines := []string{bold.Render(fmt.Sprintf("Save %d change(s) to %s?", len(stmts), m.saving.table.name)), ""}
+	lines := []string{bold.Render(fmt.Sprintf("Save %d change(s) to %s?", len(stmts), m.saving.table.Name)), ""}
 	for i, s := range stmts {
 		if i == limit {
 			lines = append(lines, muted.Render(fmt.Sprintf("… and %d more", len(stmts)-limit)))
 			break
 		}
-		lines = append(lines, highlightSQL(clip(cleanCell(s), width)))
+		lines = append(lines, highlightSQL(clip(sqltext.Printable(s), width)))
 	}
 	lines = append(lines, "",
 		lipgloss.NewStyle().Foreground(cGreen).Bold(true).Render("enter")+muted.Render(" commit      ")+
@@ -218,27 +220,27 @@ func storedName(d sqltext.Dialect, written sqltext.Token) string {
 // session's default schema's: another schema's table of that name would be a guess.
 func (m *model) sourceTable(sel tableSelect) int {
 	d := m.dialect()
-	return slices.IndexFunc(m.tables, func(t *dbTable) bool {
-		if !sameName(d, *sel.table, t.base) {
+	return slices.IndexFunc(m.tables, func(t *db.Table) bool {
+		if !sameName(d, *sel.table, t.Base) {
 			return false
 		}
 		if sel.schema == nil {
-			return !t.qualified
+			return !t.Qualified
 		}
-		return sameName(d, *sel.schema, t.schema)
+		return sameName(d, *sel.schema, t.Schema)
 	})
 }
 
 // resultSource is where the rows of a result come from.
 type resultSource struct {
-	table *dbTable
+	table *db.Table
 	cols  []int // for each result column, the table column it shows, or -1
 	pk    int   // the result column that shows the table's primary key, or -1
 }
 
 // source matches sel's items to the columns of t, its table, and to the headers of
 // the result it returned. It fails when they disagree, as after the table changed.
-func (sel tableSelect) source(t *dbTable, d sqltext.Dialect, headers []string) (*resultSource, bool) {
+func (sel tableSelect) source(t *db.Table, d sqltext.Dialect, headers []string) (*resultSource, bool) {
 	ours := func(quals []sqltext.Token) bool {
 		if len(quals) == 0 {
 			return true
@@ -248,10 +250,10 @@ func (sel tableSelect) source(t *dbTable, d sqltext.Dialect, headers []string) (
 			if !sameName(d, last, storedName(d, *sel.alias)) {
 				return false
 			}
-		} else if !sameName(d, last, t.base) {
+		} else if !sameName(d, last, t.Base) {
 			return false
 		}
-		return len(quals) == 1 || (len(quals) == 2 && sameName(d, quals[0], t.schema))
+		return len(quals) == 1 || (len(quals) == 2 && sameName(d, quals[0], t.Schema))
 	}
 	src := &resultSource{table: t, pk: -1}
 	for _, it := range sel.items {
@@ -260,11 +262,11 @@ func (sel tableSelect) source(t *dbTable, d sqltext.Dialect, headers []string) (
 			if !ours(it.quals) {
 				return nil, false
 			}
-			for c := range t.columns {
+			for c := range t.Columns {
 				src.cols = append(src.cols, c)
 			}
 		case it.column != nil && ours(it.quals):
-			src.cols = append(src.cols, slices.IndexFunc(t.columns, func(c string) bool { return sameName(d, *it.column, c) }))
+			src.cols = append(src.cols, slices.IndexFunc(t.Columns, func(c string) bool { return sameName(d, *it.column, c) }))
 		default:
 			src.cols = append(src.cols, -1)
 		}
@@ -274,10 +276,10 @@ func (sel tableSelect) source(t *dbTable, d sqltext.Dialect, headers []string) (
 	}
 	// A * shows the columns under their own names: anything else means the table changed.
 	for i, c := range src.cols {
-		if c >= 0 && sel.itemAt(i, len(t.columns)).star && !strings.EqualFold(headers[i], t.columns[c]) {
+		if c >= 0 && sel.itemAt(i, len(t.Columns)).star && !strings.EqualFold(headers[i], t.Columns[c]) {
 			return nil, false
 		}
-		if c >= 0 && c == t.pk && src.pk < 0 {
+		if c >= 0 && c == t.PK && src.pk < 0 {
 			src.pk = i
 		}
 	}
@@ -309,7 +311,7 @@ type rowUndo struct {
 func (r *scriptResult) editedRows() int {
 	n := 0
 	for i := range r.orig {
-		if !slices.Equal(r.grid.rows[i], r.orig[i]) {
+		if !slices.Equal(r.grid.Rows[i], r.orig[i]) {
 			n++
 		}
 	}
@@ -320,7 +322,7 @@ func (r *scriptResult) editedRows() int {
 // that shows the same table column. The rows are shared with model.resultGrid, so
 // they change in place.
 func (r *scriptResult) setCell(src *resultSource, ri, c int, v string) {
-	rows := r.grid.rows
+	rows := r.grid.Rows
 	if r.orig == nil {
 		r.orig = make([][]string, len(rows))
 		for i, cells := range rows {
@@ -341,16 +343,16 @@ func (r *scriptResult) undoLast() bool {
 	}
 	u := r.undo[len(r.undo)-1]
 	r.undo = r.undo[:len(r.undo)-1]
-	copy(r.grid.rows[u.row], u.cells)
+	copy(r.grid.Rows[u.row], u.cells)
 	return true
 }
 
 // pending returns an UPDATE per edited row, and the rows they are for.
-func (r *scriptResult) pending(src *resultSource) ([]change, []int) {
-	var out []change
+func (r *scriptResult) pending(src *resultSource) ([]db.Change, []int) {
+	var out []db.Change
 	var rowsOut []int
 	for i := range r.orig {
-		cells, orig := r.grid.rows[i], r.orig[i]
+		cells, orig := r.grid.Rows[i], r.orig[i]
 		var cols []int
 		var values []string
 		for c, v := range cells {
@@ -359,7 +361,7 @@ func (r *scriptResult) pending(src *resultSource) ([]change, []int) {
 			}
 		}
 		if len(cols) > 0 {
-			out = append(out, src.table.updateRow(cols, values, orig[src.pk]))
+			out = append(out, src.table.UpdateRow(cols, values, orig[src.pk]))
 			rowsOut = append(rowsOut, i)
 		}
 	}
@@ -385,10 +387,10 @@ func (m *model) knownSource() *resultSource {
 		return nil
 	}
 	i := m.sourceTable(sel)
-	if i < 0 || !m.tables[i].loaded {
+	if i < 0 || !m.tables[i].Loaded {
 		return nil
 	}
-	src, _ := sel.source(m.tables[i], m.dialect(), r.grid.headers)
+	src, _ := sel.source(m.tables[i], m.dialect(), r.grid.Headers)
 	return src
 }
 
@@ -396,7 +398,7 @@ func (m *model) knownSource() *resultSource {
 // table first if it is not yet.
 func (m *model) withSource(then func(*model, *resultSource) tea.Cmd) tea.Cmd {
 	r := m.shownResult()
-	if r == nil || len(r.grid.rows) == 0 {
+	if r == nil || len(r.grid.Rows) == 0 {
 		return nil
 	}
 	sel, ok := parseTableSelect(m.dialect(), r.text)
@@ -406,9 +408,9 @@ func (m *model) withSource(then func(*model, *resultSource) tea.Cmd) tea.Cmd {
 	}
 	i := m.sourceTable(sel)
 	if i < 0 {
-		name := cleanCell(sel.table.Text)
+		name := sqltext.Printable(sel.table.Text)
 		if sel.schema != nil {
-			name = cleanCell(sel.schema.Text) + "." + name
+			name = sqltext.Printable(sel.schema.Text) + "." + name
 		}
 		m.flash, m.failed = name+" is not listed: open its schema, or name the schema in the query", true
 		return nil
@@ -419,9 +421,9 @@ func (m *model) withSource(then func(*model, *resultSource) tea.Cmd) tea.Cmd {
 		if m.querySeq != run || m.resultIdx != idx || m.tab != resultsTab {
 			return nil
 		}
-		src, ok := sel.source(m.tables[i], m.dialect(), m.results[idx].grid.headers)
+		src, ok := sel.source(m.tables[i], m.dialect(), m.results[idx].grid.Headers)
 		if !ok {
-			m.flash, m.failed = "The result's columns no longer match "+m.tables[i].name+": run the query again", true
+			m.flash, m.failed = "The result's columns no longer match "+m.tables[i].Name+": run the query again", true
 			return nil
 		}
 		return then(m, src)
@@ -432,19 +434,19 @@ func (m *model) withSource(then func(*model, *resultSource) tea.Cmd) tea.Cmd {
 func (m *model) editResultCell(src *resultSource) tea.Cmd {
 	t := src.table
 	pk := ""
-	if t.pk >= 0 {
-		pk = cleanCell(t.columns[t.pk])
+	if t.PK >= 0 {
+		pk = sqltext.Printable(t.Columns[t.PK])
 	}
 	switch {
-	case t.pk < 0:
-		m.flash = t.name + " is read-only: it has no single-column primary key"
+	case t.PK < 0:
+		m.flash = t.Name + " is read-only: it has no single-column primary key"
 	case src.pk < 0:
 		m.flash = "Add " + pk + " to the query's columns to edit these rows: it says which row to change"
 	case src.cols[m.colCursor] < 0:
-		m.flash = cleanCell(m.resultGrid.headers[m.colCursor]) + " is computed by the query: only columns read as they are from " + t.name + " can change"
+		m.flash = sqltext.Printable(m.resultGrid.Headers[m.colCursor]) + " is computed by the query: only columns read as they are from " + t.Name + " can change"
 	default:
 		m.editing = true
-		m.cell.SetValue(m.resultGrid.rows[m.rowCursor][m.colCursor])
+		m.cell.SetValue(m.resultGrid.Rows[m.rowCursor][m.colCursor])
 		m.cellStart = m.cell.Value()
 		m.cell.CursorEnd()
 		return m.cell.Focus()
@@ -459,8 +461,8 @@ func (m *model) askSaveResult(src *resultSource) tea.Cmd {
 	switch {
 	case len(changes) == 0:
 		m.flash = "Nothing to save"
-	case len(src.table.pending()) > 0:
-		m.flash, m.failed = "Save or undo the pending changes to "+src.table.name+" on the Data tab first", true
+	case len(src.table.Pending()) > 0:
+		m.flash, m.failed = "Save or undo the pending changes to "+src.table.Name+" on the Data tab first", true
 	default:
 		m.saving = &saveJob{table: src.table, changes: changes, result: m.resultIdx, run: m.querySeq, src: src, rows: rows}
 		m.screen = screenSave
@@ -470,8 +472,8 @@ func (m *model) askSaveResult(src *resultSource) tea.Cmd {
 
 // saveJob is what the save modal commits.
 type saveJob struct {
-	table   *dbTable
-	changes []change
+	table   *db.Table
+	changes []db.Change
 	result  int // the result whose edits these are, or -1 for the Data tab
 	run     int // the querySeq of that result
 	src     *resultSource
@@ -480,11 +482,11 @@ type saveJob struct {
 
 // rereadRows reads each saved row of a result again by its primary key, as the server
 // stored it, in the columns the result shows. A row not found is left out.
-func rereadRows(ctx context.Context, db *session, job *saveJob, cells [][]string) map[int][]string {
+func rereadRows(ctx context.Context, sess *db.Session, job *saveJob, cells [][]string) map[int][]string {
 	t, src := job.table, job.src
 	out := map[int][]string{}
 	for _, ri := range job.rows {
-		found, err := readMatching(ctx, db, t, []int{t.pk}, []string{cells[ri][src.pk]})
+		found, err := readMatching(ctx, sess, t, []int{t.PK}, []string{cells[ri][src.pk]})
 		if err != nil || found == nil {
 			continue
 		}
@@ -506,7 +508,7 @@ func (m *model) saved(job *saveJob, fresh map[int][]string) {
 	}
 	r := &m.results[job.result]
 	for ri, cells := range fresh {
-		copy(r.grid.rows[ri], cells)
+		copy(r.grid.Rows[ri], cells)
 	}
 	r.orig, r.undo = nil, nil
 }
@@ -523,7 +525,7 @@ func (m *model) startSave() tea.Cmd {
 		return nil
 	}
 	// Saving commits, which would also commit what the user left open.
-	if m.db != nil && m.db.inTransaction() {
+	if m.db != nil && m.db.InTransaction() {
 		m.flash, m.failed = "A transaction is open: run COMMIT or ROLLBACK before saving grid changes", true
 		return nil
 	}
@@ -538,7 +540,7 @@ func (m *model) startSave() tea.Cmd {
 		return m.withSource((*model).askSaveResult)
 	}
 	t := m.table()
-	changes := t.pending()
+	changes := t.Pending()
 	if len(changes) == 0 {
 		m.flash = "Nothing to save"
 		return nil
@@ -550,15 +552,15 @@ func (m *model) startSave() tea.Cmd {
 
 // commitSave runs the save modal's changes, then reads the table again.
 func (m *model) commitSave() tea.Cmd {
-	job, db := m.saving, m.db
+	job, sess := m.saving, m.db
 	m.saving = nil
 	t := job.table
 	var cells [][]string
 	if job.result >= 0 {
-		cells = m.results[job.result].grid.rows
+		cells = m.results[job.result].grid.Rows
 	}
 	return m.begin("Saving", 60*time.Second, func(ctx context.Context) func(*model) tea.Cmd {
-		if err := applyChanges(ctx, db, job.changes); err != nil {
+		if err := db.ApplyChanges(ctx, sess, job.changes); err != nil {
 			return func(m *model) tea.Cmd {
 				m.flash, m.failed = "Nothing saved: "+oneLine(err), true
 				return nil
@@ -566,16 +568,16 @@ func (m *model) commitSave() tea.Cmd {
 		}
 		var fresh map[int][]string
 		if job.result >= 0 {
-			fresh = rereadRows(ctx, db, job, cells)
+			fresh = rereadRows(ctx, sess, job, cells)
 		}
-		reloaded, err := loadTable(ctx, db, t)
+		reloaded, err := db.LoadTable(ctx, sess, t)
 		return func(m *model) tea.Cmd {
 			if job.result >= 0 {
 				m.saved(job, fresh)
 			}
 			if err != nil {
 				// The stored rows no longer match what is pending, so drop the edits.
-				t.loaded, t.rows, t.undo = false, nil, nil
+				t.Loaded, t.Rows, t.Undo = false, nil, nil
 				m.clamp()
 				m.flash, m.failed = "Saved, but could not reload: "+oneLine(err), true
 				return nil

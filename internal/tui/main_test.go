@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"cubby/internal/sqltext"
 	"fmt"
 	"io"
 	"strings"
@@ -11,6 +10,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 var specialKeys = map[string]tea.KeyType{
@@ -46,11 +48,11 @@ func sized(t *testing.T, w, h int) *model {
 	return m
 }
 
-func fixtureTable(name string, columns []string, rows int, cells func(i int) []string) *dbTable {
-	t := &dbTable{d: sqltext.Postgres, schema: "public", base: name, name: name, columns: columns, loaded: true, keysAsked: true}
+func fixtureTable(name string, columns []string, rows int, cells func(i int) []string) *db.Table {
+	t := &db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: name, Name: name, Columns: columns, Loaded: true, KeysAsked: true}
 	for i := 0; i < rows; i++ {
 		c := cells(i)
-		t.rows = append(t.rows, row{cells: c, orig: append([]string(nil), c...)})
+		t.Rows = append(t.Rows, db.Row{Cells: c, Orig: append([]string(nil), c...)})
 	}
 	return t
 }
@@ -61,8 +63,8 @@ func fixtureTable(name string, columns []string, rows int, cells func(i int) []s
 func offline(t *testing.T, w, h int) *model {
 	t.Helper()
 	m := sized(t, w, h)
-	m.conns = []connection{{name: "test", kind: "Postgres", database: "shop", connected: true}}
-	m.activeConn, m.db, m.focus, m.flash = 0, &session{}, focusGrid, ""
+	m.conns = []db.Connection{{Name: "test", Kind: "Postgres", Database: "shop", Connected: true}}
+	m.activeConn, m.db, m.focus, m.flash = 0, &db.Session{}, focusGrid, ""
 	invoices := fixtureTable("invoices", []string{"id", "number"}, 2, func(i int) []string {
 		return []string{fmt.Sprint(i + 1), fmt.Sprintf("INV-%d", 1001+i)}
 	})
@@ -72,12 +74,12 @@ func offline(t *testing.T, w, h int) *model {
 	users := fixtureTable("users", []string{"id", "email", "name", "active", "created_at"}, 40, func(i int) []string {
 		return []string{fmt.Sprint(i + 1), fmt.Sprintf("user%d@example.com", i+1), "Ann", "1", "2026-01-01 09:30"}
 	})
-	users.meta = [3]grid{
-		{headers: []string{"column", "type"}, rows: [][]string{{"id", "integer"}}},
-		{headers: []string{"index", "columns"}, rows: [][]string{{"users_created_idx", "created_at"}}},
-		{headers: []string{"constraint", "type"}, rows: [][]string{{"users_email_key", "UNIQUE"}}},
+	users.Meta = [3]db.Grid{
+		{Headers: []string{"column", "type"}, Rows: [][]string{{"id", "integer"}}},
+		{Headers: []string{"index", "columns"}, Rows: [][]string{{"users_created_idx", "created_at"}}},
+		{Headers: []string{"constraint", "type"}, Rows: [][]string{{"users_email_key", "UNIQUE"}}},
 	}
-	m.tables, m.tableIdx, m.sideCursor = []*dbTable{invoices, orders, users}, 2, 3
+	m.tables, m.tableIdx, m.sideCursor = []*db.Table{invoices, orders, users}, 2, 3
 	return m
 }
 
@@ -88,7 +90,7 @@ func offlineBrowsing(t *testing.T, w, h int) *model {
 	m := offline(t, w, h)
 	m.browsing, m.schemas, m.schema = true, []string{"crm", "shop", "stats"}, "shop"
 	for _, table := range m.tables {
-		table.schema, table.name, table.qualified = "shop", "shop."+table.base, true
+		table.Schema, table.Name, table.Qualified = "shop", "shop."+table.Base, true
 	}
 	m.focus = focusSidebar
 	m.sideCursor = 0
@@ -99,7 +101,7 @@ func sidebarTables(m *model) []string {
 	var names []string
 	for _, it := range m.sideItems() {
 		if it.table >= 0 {
-			names = append(names, m.tables[it.table].base)
+			names = append(names, m.tables[it.table].Base)
 		}
 	}
 	return names
@@ -154,7 +156,7 @@ func TestSchemaStaysOpenWhilePendingEditsExist(t *testing.T) {
 
 func TestRemovingKeysOnASchemaRowKeepTheConnection(t *testing.T) {
 	m := offlineBrowsing(t, 120, 30)
-	m.conns = append(m.conns, connection{name: "other", kind: "MySQL"})
+	m.conns = append(m.conns, db.Connection{Name: "other", Kind: "MySQL"})
 	m.selectSchemaRow(0)
 	press(m, "x")
 	if m.screen != screenConfirm || !strings.Contains(m.View(), `DROP SCHEMA "crm"`) {
@@ -230,7 +232,7 @@ func TestSchemaRowKeysAskBeforeChangingAnything(t *testing.T) {
 
 func TestMySQLSchemaRowsWarnOfTablesAndCannotRename(t *testing.T) {
 	m := offlineBrowsing(t, 120, 30)
-	m.conns[0].kind = "MySQL"
+	m.conns[0].Kind = "MySQL"
 	m.selectSchemaRow(0)
 	if s := m.viewStatus(); strings.Contains(s, "rename") {
 		t.Fatalf("status: %s", s)
@@ -251,8 +253,8 @@ func TestSchemaChangesWaitForOtherWork(t *testing.T) {
 		flash string
 	}{
 		"query": {func(m *model) { m.running, m.cancel = true, func() {} }, "query is running"},
-		"edits": {func(m *model) { m.tables[0].rows[0].deleted = true; m.tables[0].pk = 0 }, "Save or undo"},
-		"tx":    {func(m *model) { m.db.inTx = true }, "transaction is open"},
+		"edits": {func(m *model) { m.tables[0].Rows[0].Deleted = true; m.tables[0].PK = 0 }, "Save or undo"},
+		"tx":    {func(m *model) { m.db.NoteTx(sqltext.Postgres, "BEGIN") }, "transaction is open"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := offlineBrowsing(t, 120, 30)
@@ -311,8 +313,8 @@ func TestSearchFiltersTheSidebar(t *testing.T) {
 		t.Fatalf("view:\n%s", view)
 	}
 	press(m, "enter")
-	if m.table().base != "orders" || m.focus != focusGrid {
-		t.Fatalf("opened %s focus=%d", m.table().base, m.focus)
+	if m.table().Base != "orders" || m.focus != focusGrid {
+		t.Fatalf("opened %s focus=%d", m.table().Base, m.focus)
 	}
 	// The filter stays until cleared, with the cursor on the same row.
 	if got := fmt.Sprint(sidebarTables(m)); got != "[orders]" {
@@ -329,7 +331,7 @@ func TestSearchFiltersTheSidebar(t *testing.T) {
 
 func TestSearchTakesLetterKeysAsText(t *testing.T) {
 	m := offline(t, 120, 30)
-	before := len(m.tables[0].rows)
+	before := len(m.tables[0].Rows)
 	press(m, "f")
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
 	if cmd != nil {
@@ -338,7 +340,7 @@ func TestSearchTakesLetterKeysAsText(t *testing.T) {
 		}
 	}
 	press(m, "n", "x", "/", "1", "u")
-	if m.search.Value() != "qnx/1u" || m.screen != screenMain || m.tab != 0 || len(m.tables[0].rows) != before {
+	if m.search.Value() != "qnx/1u" || m.screen != screenMain || m.tab != 0 || len(m.tables[0].Rows) != before {
 		t.Fatalf("value=%q screen=%d tab=%d", m.search.Value(), m.screen, m.tab)
 	}
 }
@@ -531,15 +533,15 @@ func TestCtrlLOnlyClearsTheQueryInTheEditor(t *testing.T) {
 func TestEditThenUndoRestoresRow(t *testing.T) {
 	m := offline(t, 120, 30)
 	press(m, "l", "e", "ctrl+u", "x'y", "enter")
-	if got := m.table().rows[0].cells[1]; got != "x'y" {
+	if got := m.table().Rows[0].Cells[1]; got != "x'y" {
 		t.Fatalf("cell = %q", got)
 	}
-	sql := m.table().pendingSQL()
+	sql := m.table().PendingSQL()
 	if len(sql) != 1 || sql[0] != "UPDATE users SET email = 'x''y' WHERE id = 1;" {
 		t.Fatalf("sql = %v", sql)
 	}
 	press(m, "u")
-	if got := m.table().pendingSQL(); len(got) != 0 {
+	if got := m.table().PendingSQL(); len(got) != 0 {
 		t.Fatalf("pending after undo = %v", got)
 	}
 }
@@ -547,92 +549,92 @@ func TestEditThenUndoRestoresRow(t *testing.T) {
 func TestEscCancelsCellEdit(t *testing.T) {
 	m := offline(t, 120, 30)
 	press(m, "e", "9", "esc")
-	if got := m.table().pendingSQL(); len(got) != 0 {
+	if got := m.table().PendingSQL(); len(got) != 0 {
 		t.Fatalf("pending = %v", got)
 	}
 }
 
 func TestDeleteUnsavedRowIsUndoable(t *testing.T) {
 	m := offline(t, 120, 30)
-	before := len(m.table().rows)
+	before := len(m.table().Rows)
 	press(m, "n", "x")
-	if len(m.table().rows) != before {
-		t.Fatalf("rows = %d", len(m.table().rows))
+	if len(m.table().Rows) != before {
+		t.Fatalf("rows = %d", len(m.table().Rows))
 	}
 	press(m, "u")
-	if len(m.table().rows) != before+1 {
-		t.Fatalf("rows after undo = %d", len(m.table().rows))
+	if len(m.table().Rows) != before+1 {
+		t.Fatalf("rows after undo = %d", len(m.table().Rows))
 	}
 }
 
 func TestDuplicateRowIsAPendingInsertBelowIt(t *testing.T) {
 	m := offline(t, 120, 30)
-	before := len(m.table().rows)
+	before := len(m.table().Rows)
 	press(m, "j", "d")
 	tb := m.table()
-	if len(tb.rows) != before+1 || m.rowCursor != 2 || !tb.rows[2].isNew() {
-		t.Fatalf("rows=%d cursor=%d new=%v", len(tb.rows), m.rowCursor, tb.rows[2].isNew())
+	if len(tb.Rows) != before+1 || m.rowCursor != 2 || !tb.Rows[2].IsNew() {
+		t.Fatalf("rows=%d cursor=%d new=%v", len(tb.Rows), m.rowCursor, tb.Rows[2].IsNew())
 	}
 	if m.flash != "Duplicated row without id" {
 		t.Fatalf("flash = %q", m.flash)
 	}
 	want := "INSERT INTO users (email, name, active, created_at) VALUES ('user2@example.com', 'Ann', 1, '2026-01-01 09:30');"
-	if sql := tb.pendingSQL(); len(sql) != 1 || sql[0] != want {
+	if sql := tb.PendingSQL(); len(sql) != 1 || sql[0] != want {
 		t.Fatalf("sql = %v", sql)
 	}
 
 	// The copy is its own row.
 	press(m, "l", "e", "ctrl+u", "copy@x", "enter")
-	if tb.rows[1].cells[1] != "user2@example.com" || tb.rows[2].cells[1] != "copy@x" {
-		t.Fatalf("source=%q copy=%q", tb.rows[1].cells[1], tb.rows[2].cells[1])
+	if tb.Rows[1].Cells[1] != "user2@example.com" || tb.Rows[2].Cells[1] != "copy@x" {
+		t.Fatalf("source=%q copy=%q", tb.Rows[1].Cells[1], tb.Rows[2].Cells[1])
 	}
 	press(m, "u", "u")
-	if len(tb.rows) != before || len(tb.pendingSQL()) != 0 {
-		t.Fatalf("after undo: rows=%d sql=%v", len(tb.rows), tb.pendingSQL())
+	if len(tb.Rows) != before || len(tb.PendingSQL()) != 0 {
+		t.Fatalf("after undo: rows=%d sql=%v", len(tb.Rows), tb.PendingSQL())
 	}
 }
 
 func TestDuplicateRowLeavesOutWhatCannotBeCopied(t *testing.T) {
 	m := offline(t, 120, 30)
-	m.table().notCopied = map[int]bool{2: true, 4: true}
+	m.table().NotCopied = map[int]bool{2: true, 4: true}
 	press(m, "d")
 	if m.flash != "Duplicated row without id, name, created_at" {
 		t.Fatalf("flash = %q", m.flash)
 	}
 	want := "INSERT INTO users (email, active) VALUES ('user1@example.com', 1);"
-	if sql := m.table().pendingSQL(); len(sql) != 1 || sql[0] != want {
+	if sql := m.table().PendingSQL(); len(sql) != 1 || sql[0] != want {
 		t.Fatalf("sql = %v", sql)
 	}
 }
 
 func TestDuplicateRowRefusals(t *testing.T) {
 	m := offline(t, 120, 30)
-	before := len(m.table().rows)
+	before := len(m.table().Rows)
 	press(m, "x", "d")
-	if len(m.table().rows) != before || !m.failed || !strings.Contains(m.flash, "marked for deletion") {
-		t.Fatalf("deleted row: rows=%d flash=%q", len(m.table().rows), m.flash)
+	if len(m.table().Rows) != before || !m.failed || !strings.Contains(m.flash, "marked for deletion") {
+		t.Fatalf("deleted row: rows=%d flash=%q", len(m.table().Rows), m.flash)
 	}
 	press(m, "u", "2", "d")
-	if len(m.table().rows) != before || !strings.Contains(m.flash, "read-only") {
-		t.Fatalf("metadata tab: rows=%d flash=%q", len(m.table().rows), m.flash)
+	if len(m.table().Rows) != before || !strings.Contains(m.flash, "read-only") {
+		t.Fatalf("metadata tab: rows=%d flash=%q", len(m.table().Rows), m.flash)
 	}
 	m.setTab(0)
-	m.table().pk = -1
+	m.table().PK = -1
 	press(m, "d")
-	if len(m.table().rows) != before || !strings.Contains(m.flash, "no single-column primary key") {
-		t.Fatalf("no key: rows=%d flash=%q", len(m.table().rows), m.flash)
+	if len(m.table().Rows) != before || !strings.Contains(m.flash, "no single-column primary key") {
+		t.Fatalf("no key: rows=%d flash=%q", len(m.table().Rows), m.flash)
 	}
-	m.table().pk, m.table().rows = 0, nil
+	m.table().PK, m.table().Rows = 0, nil
 	press(m, "d")
-	if len(m.table().rows) != 0 {
-		t.Fatalf("empty table: rows=%d", len(m.table().rows))
+	if len(m.table().Rows) != 0 {
+		t.Fatalf("empty table: rows=%d", len(m.table().Rows))
 	}
 }
 
 func TestDKeyNoLongerDeletes(t *testing.T) {
 	m := offline(t, 120, 30)
 	press(m, "d")
-	if _, _, deletes := m.table().counts(); deletes != 0 {
+	if _, _, deletes := m.table().Counts(); deletes != 0 {
 		t.Fatalf("deletes = %d", deletes)
 	}
 }
@@ -640,7 +642,7 @@ func TestDKeyNoLongerDeletes(t *testing.T) {
 func TestMetadataTabsAreReadOnly(t *testing.T) {
 	m := offline(t, 120, 30)
 	press(m, "3", "e", "x", "n")
-	if m.editing || len(m.table().pendingSQL()) != 0 {
+	if m.editing || len(m.table().PendingSQL()) != 0 {
 		t.Fatal("metadata tab changed data")
 	}
 	if view := m.View(); !strings.Contains(view, "users_created_idx") {
@@ -660,7 +662,7 @@ func TestWriteRefusedWhileGridHasPendingChanges(t *testing.T) {
 	if m.screen == screenConfirm || !strings.Contains(m.flash, "Save or undo") {
 		t.Fatalf("screen %d flash %q", m.screen, m.flash)
 	}
-	if len(m.table().pending()) != 1 {
+	if len(m.table().Pending()) != 1 {
 		t.Fatal("pending edits lost")
 	}
 }
@@ -687,7 +689,7 @@ func TestAddConnectionForm(t *testing.T) {
 	}
 	press(m, "ctrl+s")
 	got := m.conns[len(m.conns)-1]
-	if len(m.conns) != before+1 || got.name != "my-db" || got.kind != "Postgres" || got.port != "5432" || got.database != "shop" {
+	if len(m.conns) != before+1 || got.Name != "my-db" || got.Kind != "Postgres" || got.Port != "5432" || got.Database != "shop" {
 		t.Fatalf("connection = %+v", got)
 	}
 }
@@ -754,7 +756,7 @@ func TestViewsFitTerminal(t *testing.T) {
 			"sql":  func(m *model) { press(m, "/") },
 			"suggest": func(m *model) {
 				long := "s" + strings.Repeat("x", 300)
-				m.tables = append(m.tables, &dbTable{d: sqltext.Postgres, schema: "public", base: long, name: long})
+				m.tables = append(m.tables, &db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: long, Name: long})
 				press(m, "/")
 				m.query.SetValue("")
 				press(m, "s")
@@ -771,7 +773,7 @@ func TestViewsFitTerminal(t *testing.T) {
 			},
 			"results": func(m *model) {
 				m.setTab(resultsTab)
-				m.resultGrid = grid{headers: m.table().columns, rows: [][]string{m.table().rows[0].cells}}
+				m.resultGrid = db.Grid{Headers: m.table().Columns, Rows: [][]string{m.table().Rows[0].Cells}}
 			},
 			"error": func(m *model) {
 				m.setTab(resultsTab)
@@ -804,7 +806,7 @@ func TestReadOnlyFormSavesTheChoice(t *testing.T) {
 		t.Fatalf("no ticked box in view:\n%s", m.View())
 	}
 	press(m, "ctrl+s")
-	if len(m.conns) != 1 || !m.conns[0].readOnly {
+	if len(m.conns) != 1 || !m.conns[0].ReadOnly {
 		t.Fatalf("saved %+v, flash %q", m.conns, m.flash)
 	}
 	m.openForm()
@@ -815,23 +817,23 @@ func TestReadOnlyFormSavesTheChoice(t *testing.T) {
 
 func TestReadOnlyIsTaggedAndNotToggledInTheSidebar(t *testing.T) {
 	m := sized(t, 120, 30)
-	m.conns = []connection{{name: "prod", kind: "Postgres", host: "h", port: "5432", readOnly: true}}
+	m.conns = []db.Connection{{Name: "prod", Kind: "Postgres", Host: "h", Port: "5432", ReadOnly: true}}
 	m.focus = focusSidebar
 	if !strings.Contains(m.View(), "prod") || !strings.Contains(m.View(), readOnlyTag) {
 		t.Fatalf("no tag in view:\n%s", m.View())
 	}
 	press(m, "r")
-	if !m.conns[0].readOnly {
+	if !m.conns[0].ReadOnly {
 		t.Fatal("r changed the setting")
 	}
 }
 
 func TestReadOnlyRefusesGridAndSchemaEdits(t *testing.T) {
 	m := sized(t, 120, 30)
-	m.conns = []connection{{name: "prod", kind: "Postgres", readOnly: true}}
+	m.conns = []db.Connection{{Name: "prod", Kind: "Postgres", ReadOnly: true}}
 	m.activeConn = 0
-	m.tables = []*dbTable{fixtureTable("t", []string{"id"}, 1, func(int) []string { return []string{"1"} })}
-	m.tables[0].pk = 0
+	m.tables = []*db.Table{fixtureTable("t", []string{"id"}, 1, func(int) []string { return []string{"1"} })}
+	m.tables[0].PK = 0
 	m.schemas, m.schema, m.browsing = []string{"public"}, "public", true
 	m.focus = focusGrid
 	for _, key := range []string{"e", "n", "x"} {
@@ -850,7 +852,7 @@ func TestReadOnlyRefusesGridAndSchemaEdits(t *testing.T) {
 
 func TestEditFormIsTitledAndNewFormIsNot(t *testing.T) {
 	m := sized(t, 120, 30)
-	m.conns = []connection{{name: "prod", kind: "Postgres", host: "h", port: "5432"}}
+	m.conns = []db.Connection{{Name: "prod", Kind: "Postgres", Host: "h", Port: "5432"}}
 	m.focus = focusSidebar
 	press(m, "e")
 	if !strings.Contains(m.View(), "Edit connection") || m.formType != 1 {
@@ -864,10 +866,10 @@ func TestEditFormIsTitledAndNewFormIsNot(t *testing.T) {
 
 func TestEditRefusedWithPendingChanges(t *testing.T) {
 	m := sized(t, 120, 30)
-	m.conns = []connection{{name: "prod", kind: "Postgres", host: "h", port: "5432"}}
+	m.conns = []db.Connection{{Name: "prod", Kind: "Postgres", Host: "h", Port: "5432"}}
 	m.activeConn = 0
-	m.tables = []*dbTable{fixtureTable("t", []string{"id"}, 1, func(int) []string { return []string{"1"} })}
-	m.tables[0].pk = 0
+	m.tables = []*db.Table{fixtureTable("t", []string{"id"}, 1, func(int) []string { return []string{"1"} })}
+	m.tables[0].PK = 0
 	m.focus = focusGrid
 	press(m, "n")
 	if !m.hasPending() {
@@ -883,9 +885,9 @@ func TestEditRefusedWithPendingChanges(t *testing.T) {
 
 func TestStatusKeysFollowFocus(t *testing.T) {
 	m := sized(t, 200, 30)
-	m.conns = []connection{{name: "prod", kind: "Postgres", host: "h", port: "5432"}}
+	m.conns = []db.Connection{{Name: "prod", Kind: "Postgres", Host: "h", Port: "5432"}}
 	m.activeConn = 0
-	m.tables = []*dbTable{fixtureTable("t", []string{"id"}, 1, func(int) []string { return []string{"1"} })}
+	m.tables = []*db.Table{fixtureTable("t", []string{"id"}, 1, func(int) []string { return []string{"1"} })}
 	m.focus = focusSidebar
 	check := func(want, not []string) {
 		t.Helper()
@@ -910,7 +912,7 @@ func TestStatusKeysFollowFocus(t *testing.T) {
 
 func TestSidebarHasNoKeyHelp(t *testing.T) {
 	m := sized(t, 120, 30)
-	m.conns = []connection{{name: "prod", kind: "Postgres", host: "h", port: "5432"}}
+	m.conns = []db.Connection{{Name: "prod", Kind: "Postgres", Host: "h", Port: "5432"}}
 	m.focus = focusSidebar
 	if s := m.viewSidebar(); strings.Contains(s, "n new") || strings.Contains(s, "remove") {
 		t.Fatalf("sidebar:\n%s", s)
@@ -922,7 +924,7 @@ func TestSidebarUsesFreedRowsWithoutOverflow(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		m.tables = append(m.tables, fixtureTable(fmt.Sprintf("t%02d", i), []string{"id"}, 0, func(int) []string { return nil }))
 	}
-	m.conns = []connection{{name: "prod", kind: "Postgres", host: "h", port: "5432"}}
+	m.conns = []db.Connection{{Name: "prod", Kind: "Postgres", Host: "h", Port: "5432"}}
 	m.activeConn = 0
 	m.focus = focusSidebar
 	press(m, "down")
@@ -936,7 +938,7 @@ func TestSidebarUsesFreedRowsWithoutOverflow(t *testing.T) {
 
 func TestColumnsUseTheRoomTheScreenHas(t *testing.T) {
 	long := "a description that is longer than twenty-six characters"
-	g := grid{headers: []string{"id", "text"}, rows: [][]string{{"1", long}}}
+	g := db.Grid{Headers: []string{"id", "text"}, Rows: [][]string{{"1", long}}}
 
 	// Room for everything: nothing is cut.
 	if got := columnWidths(g, 100); got[0] != 2 || got[1] != len(long) {
@@ -948,13 +950,13 @@ func TestColumnsUseTheRoomTheScreenHas(t *testing.T) {
 		t.Fatalf("narrow screen: widths=%v", got)
 	}
 	// Too many columns to fit: each is cut to narrowCell, as before.
-	var many grid
+	var many db.Grid
 	for c := 0; c < 10; c++ {
-		many.headers = append(many.headers, fmt.Sprint("c", c))
+		many.Headers = append(many.Headers, fmt.Sprint("c", c))
 	}
-	many.rows = [][]string{make([]string, 10)}
-	for c := range many.rows[0] {
-		many.rows[0][c] = long
+	many.Rows = [][]string{make([]string, 10)}
+	for c := range many.Rows[0] {
+		many.Rows[0][c] = long
 	}
 	for c, w := range columnWidths(many, 100) {
 		if w != narrowCell {
@@ -964,7 +966,7 @@ func TestColumnsUseTheRoomTheScreenHas(t *testing.T) {
 
 	// The grid shows the whole value.
 	m := offline(t, 160, 30)
-	m.tables[2].rows[0].cells[1] = long
+	m.tables[2].Rows[0].Cells[1] = long
 	if v := m.View(); !strings.Contains(v, long) {
 		t.Fatalf("value cut on a wide screen:\n%s", v)
 	}
@@ -972,7 +974,7 @@ func TestColumnsUseTheRoomTheScreenHas(t *testing.T) {
 
 func TestLeftGoesUpTheSidebarALevelAtATime(t *testing.T) {
 	m := offlineBrowsing(t, 120, 30)
-	m.conns = append(m.conns, connection{name: "other", kind: "Postgres"})
+	m.conns = append(m.conns, db.Connection{Name: "other", Kind: "Postgres"})
 	at := func() sideItem { return m.sideItems()[m.sideCursor] }
 
 	// From a table to the schema it is listed under.
@@ -993,8 +995,8 @@ func TestLeftGoesUpTheSidebarALevelAtATime(t *testing.T) {
 	}
 	// On the connection, left folds its list but keeps it connected.
 	press(m, "left")
-	if got := len(m.sideItems()); got != 2 || !m.conns[0].connected || m.activeConn != 0 {
-		t.Fatalf("items %v, connected %v", m.sideItems(), m.conns[0].connected)
+	if got := len(m.sideItems()); got != 2 || !m.conns[0].Connected || m.activeConn != 0 {
+		t.Fatalf("items %v, connected %v", m.sideItems(), m.conns[0].Connected)
 	}
 	if view := m.View(); strings.Contains(view, "crm") || strings.Contains(view, "▾") {
 		t.Fatalf("view:\n%s", view)

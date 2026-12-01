@@ -2,13 +2,15 @@ package tui
 
 import (
 	"context"
-	"cubby/internal/sqltext"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 // captureClipboard returns where the model's next copies end up.
@@ -26,7 +28,7 @@ func smallTable(m *model) {
 	t := fixtureTable("people", []string{"id", "name"}, 3, func(i int) []string {
 		return []string{fmt.Sprint(i + 1), []string{"Ann", "Bo|b", "C\tx"}[i]}
 	})
-	m.tables, m.tableIdx = []*dbTable{t}, 0
+	m.tables, m.tableIdx = []*db.Table{t}, 0
 	m.setTab(0)
 }
 
@@ -94,7 +96,7 @@ func TestMarksStayWithRowsWhenRowsMove(t *testing.T) {
 	smallTable(m)
 	got := captureClipboard(m)
 	tb := m.table()
-	tb.pk = 0
+	tb.PK = 0
 	press(m, "j", " ") // mark the second row, then the cursor is on the third
 	press(m, "g", "d") // a copy of the first row goes between them
 	press(m, "y", "r")
@@ -103,11 +105,11 @@ func TestMarksStayWithRowsWhenRowsMove(t *testing.T) {
 	}
 	// Another tab has its own marks, and the Data tab keeps its own.
 	press(m, "2")
-	if m.markedCount(len(m.gridData().rows)) != 0 {
+	if m.markedCount(len(m.gridData().Rows)) != 0 {
 		t.Fatal("marks leaked to another tab")
 	}
 	press(m, "1")
-	if m.markedCount(len(tb.rows)) != 1 {
+	if m.markedCount(len(tb.Rows)) != 1 {
 		t.Fatal("marks lost on the way back")
 	}
 }
@@ -144,9 +146,9 @@ func TestInsertUsesTypesAndLeavesOutGeneratedColumns(t *testing.T) {
 	tb := fixtureTable("t", []string{"id", "zip", "ok", "total", "raw"}, 1, func(int) []string {
 		return []string{"1", "007", "true", "NULL", "0xff00"}
 	})
-	tb.types = []string{"integer", "text", "boolean", "numeric", "bytea"}
-	tb.schema, tb.qualified = "other", true
-	m.tables, m.tableIdx = []*dbTable{tb}, 0
+	tb.Types = []string{"integer", "text", "boolean", "numeric", "bytea"}
+	tb.Schema, tb.Qualified = "other", true
+	m.tables, m.tableIdx = []*db.Table{tb}, 0
 	m.setTab(0)
 	got := captureClipboard(m)
 	press(m, "y", "s")
@@ -154,7 +156,7 @@ func TestInsertUsesTypesAndLeavesOutGeneratedColumns(t *testing.T) {
 	if *got != want {
 		t.Fatalf("got  %s\nwant %s", *got, want)
 	}
-	tb.generated = map[int]bool{1: true, 4: true}
+	tb.Generated = map[int]bool{1: true, 4: true}
 	press(m, "y", "s")
 	want = `INSERT INTO "other"."t" ("id", "ok", "total") VALUES` + "\n" + `(1, true, NULL);`
 	if *got != want {
@@ -212,7 +214,7 @@ func TestCopyModalKeys(t *testing.T) {
 	}
 	// Keys of other screens do nothing here.
 	press(m, "y", "x", "q", "d")
-	if m.screen != screenCopy || m.table().rows[0].deleted {
+	if m.screen != screenCopy || m.table().Rows[0].Deleted {
 		t.Fatalf("screen=%d", m.screen)
 	}
 }
@@ -246,7 +248,7 @@ func TestCopyOnOtherTabs(t *testing.T) {
 	}
 
 	// A result names no table.
-	m.resultGrid = grid{headers: []string{"n", "s"}, rows: [][]string{{"1", "a"}, {"2", "b"}}, capped: true}
+	m.resultGrid = db.Grid{Headers: []string{"n", "s"}, Rows: [][]string{{"1", "a"}, {"2", "b"}}, Capped: true}
 	press(m, "5", "a", "y", "down", "down")
 	v := m.View()
 	if !strings.Contains(v, "Replace table_name") || !strings.Contains(v, "Only the 2 rows loaded") {
@@ -258,13 +260,13 @@ func TestCopyOnOtherTabs(t *testing.T) {
 	}
 
 	// A new result starts without marks.
-	m.results = []scriptResult{{grid: grid{headers: []string{"n"}, rows: [][]string{{"9"}}}}}
+	m.results = []scriptResult{{grid: db.Grid{Headers: []string{"n"}, Rows: [][]string{{"9"}}}}}
 	m.selectResult(0)
 	if m.markedCount(1) != 0 {
 		t.Fatal("marks survived a new result")
 	}
 	// Nothing to copy, and nothing to mark.
-	m.resultGrid = grid{}
+	m.resultGrid = db.Grid{}
 	m.clamp()
 	press(m, " ", "a", "y")
 	if m.screen != screenMain || m.flash != "No rows to copy" {
@@ -275,7 +277,7 @@ func TestCopyOnOtherTabs(t *testing.T) {
 func TestCopyNotesACappedTableOnlyWhenAllRowsAreTaken(t *testing.T) {
 	m := offline(t, 120, 30)
 	smallTable(m)
-	m.table().capped = true
+	m.table().Capped = true
 	press(m, "y")
 	if strings.Contains(m.View(), "more exist") {
 		t.Fatal("one row of many does not need the note")
@@ -323,29 +325,29 @@ func TestServersCopiedInsertsRestoreTheRows(t *testing.T) {
 
 			// Read again, because the write above bypassed the app.
 			tb := openNamed(t, m, "cubby_copy")
-			reloaded, err := loadTable(context.Background(), m.db, tb)
+			reloaded, err := db.LoadTable(context.Background(), m.db, tb)
 			if err != nil {
 				t.Fatal(err)
 			}
 			*tb = *reloaded
-			want := slices.Clone(tb.rows)
-			if want[1].cells[2] != awkward {
-				t.Fatalf("note = %q", want[1].cells[2])
+			want := slices.Clone(tb.Rows)
+			if want[1].Cells[2] != awkward {
+				t.Fatalf("note = %q", want[1].Cells[2])
 			}
 			compare := func(t *testing.T) {
 				t.Helper()
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				fresh, err := loadTable(ctx, m.db, tb)
+				fresh, err := db.LoadTable(ctx, m.db, tb)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(fresh.rows) != len(want) {
-					t.Fatalf("%d rows, want %d", len(fresh.rows), len(want))
+				if len(fresh.Rows) != len(want) {
+					t.Fatalf("%d rows, want %d", len(fresh.Rows), len(want))
 				}
 				for i := range want {
-					if !slices.Equal(fresh.rows[i].cells, want[i].cells) {
-						t.Fatalf("row %d:\n got %q\nwant %q", i, fresh.rows[i].cells, want[i].cells)
+					if !slices.Equal(fresh.Rows[i].Cells, want[i].Cells) {
+						t.Fatalf("row %d:\n got %q\nwant %q", i, fresh.Rows[i].Cells, want[i].Cells)
 					}
 				}
 			}
@@ -404,7 +406,7 @@ func TestServersCopiedInsertBatches(t *testing.T) {
 			}
 
 			var tuples []string
-			for i := range maxRows {
+			for i := range db.MaxRows {
 				tuples = append(tuples, fmt.Sprintf("(%d, 'row %d')", i, i))
 			}
 			exec(m, "INSERT INTO cubby_batch VALUES "+strings.Join(tuples, ", "))
@@ -413,11 +415,11 @@ func TestServersCopiedInsertBatches(t *testing.T) {
 			m.focus = focusGrid
 			press(m, "a", "y", "s")
 			if n := strings.Count(*got, "INSERT INTO"); n != 1 {
-				t.Fatalf("%d statements for %d rows", n, maxRows)
+				t.Fatalf("%d statements for %d rows", n, db.MaxRows)
 			}
 			exec(m, "DELETE FROM cubby_batch")
 			exec(m, *got)
-			if n := count(m); n != fmt.Sprint(maxRows) {
+			if n := count(m); n != fmt.Sprint(db.MaxRows) {
 				t.Fatalf("%s rows after the paste", n)
 			}
 

@@ -1,28 +1,29 @@
-package tui
+package db
 
 import (
 	"context"
-	"cubby/internal/sqltext"
-	"cubby/internal/sshtunnel"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
 	"sync"
 	"time"
+
+	"cubby/internal/sqltext"
+	"cubby/internal/sshtunnel"
 )
 
 // errSessionLost stops the statement that finds its session gone. Running it on a
 // new connection would commit at once what the user meant to run in a transaction.
 var errSessionLost = errors.New("connection was lost, so any open transaction and session settings are gone: try again")
 
-// session is the one server session of a connection. A database/sql pool checks a
+// Session is the one server session of a connection. A database/sql pool checks a
 // connection between statements, and pgx drops it during a transaction. Statements
 // such as BEGIN and SET would then not apply to the next statement, so session
 // holds on to one connection. Callers run one statement at a time and read its
 // rows to the end before the next. QueryAside is the exception, on another connection.
-type session struct {
-	db     *sql.DB
+type Session struct {
+	DB     *sql.DB
 	tunnel *sshtunnel.Tunnel // what connections go through, if anything
 
 	mu       sync.Mutex
@@ -35,15 +36,15 @@ type session struct {
 	useSchema string // the statement that makes it the default on a new conn
 	guard     string // the statement that makes a new conn read-only, if the session is
 
-	databases bool   // the sidebar lists the server's databases: see browsesDatabases
-	database  string // the database this session was opened on from the sidebar, if any
+	Databases bool   // the sidebar lists the server's databases: see BrowsesDatabases
+	Database  string // the database this session was opened on from the sidebar, if any
 }
 
-func newSession(db *sql.DB) *session { return &session{db: db} }
+func NewSession(db *sql.DB) *Session { return &Session{DB: db} }
 
 // live returns the connection, replacing it if it died. Replacing one that may hold
 // state fails once with errSessionLost, so that the user learns of the loss.
-func (s *session) live(ctx context.Context) (*sql.Conn, error) {
+func (s *Session) live(ctx context.Context) (*sql.Conn, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.conn != nil {
@@ -72,7 +73,7 @@ func (s *session) live(ctx context.Context) (*sql.Conn, error) {
 	if s.tunnel != nil {
 		s.tunnel.Forget()
 	}
-	conn, err := s.db.Conn(ctx)
+	conn, err := s.DB.Conn(ctx)
 	if err != nil {
 		if s.tunnel != nil {
 			err = s.tunnel.Explain(err)
@@ -105,9 +106,9 @@ func (s *session) live(ctx context.Context) (*sql.Conn, error) {
 	return conn, nil
 }
 
-// selectSchema makes schema the default for the session's statements, including on
+// SelectSchema makes schema the default for the session's statements, including on
 // a connection that replaces this one. MySQL cannot undo this, except on a new session.
-func (s *session) selectSchema(ctx context.Context, d sqltext.Dialect, schema string) error {
+func (s *Session) SelectSchema(ctx context.Context, d sqltext.Dialect, schema string) error {
 	stmt := d.UseSchemaSQL(schema)
 	if _, err := s.ExecContext(ctx, stmt); err != nil {
 		return err
@@ -118,59 +119,59 @@ func (s *session) selectSchema(ctx context.Context, d sqltext.Dialect, schema st
 	return nil
 }
 
-func (s *session) selectedSchema() string {
+func (s *Session) SelectedSchema() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.schema
 }
 
 // forgetSchema drops the selection, because a statement replaced the default schema.
-func (s *session) forgetSchema() {
+func (s *Session) forgetSchema() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.schema, s.useSchema = "", ""
 }
 
-// recheck makes the next statement check the connection first.
-func (s *session) recheck() {
+// Recheck makes the next statement check the connection first.
+func (s *Session) Recheck() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.checked = time.Time{}
 }
 
-func (s *session) markStateful() {
+func (s *Session) markStateful() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.stateful = true
 }
 
-// noteTx records what a statement that succeeded did to the session's transaction.
-func (s *session) noteTx(d sqltext.Dialect, text string) {
+// NoteTx records what a statement that succeeded did to the session's transaction.
+func (s *Session) NoteTx(d sqltext.Dialect, text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.inTx = d.TxOpenAfter(text, s.inTx)
 }
 
-func (s *session) inTransaction() bool {
+func (s *Session) InTransaction() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.inTx
 }
 
-func (s *session) PingContext(ctx context.Context) error {
-	s.recheck()
+func (s *Session) PingContext(ctx context.Context) error {
+	s.Recheck()
 	_, err := s.live(ctx)
 	return err
 }
 
-func (s *session) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+func (s *Session) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	conn, err := s.live(ctx)
 	if err != nil {
 		return nil, err
 	}
 	rows, err := conn.QueryContext(ctx, query, args...)
 	if err != nil {
-		s.recheck()
+		s.Recheck()
 	}
 	return rows, err
 }
@@ -178,41 +179,48 @@ func (s *session) QueryContext(ctx context.Context, query string, args ...any) (
 // QueryAside reads on a connection of its own, so it can overlap a statement of the
 // session and stays out of any open transaction. It does not see session settings,
 // or tables that the session has not committed.
-func (s *session) QueryAside(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	return s.db.QueryContext(ctx, query, args...)
+func (s *Session) QueryAside(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return s.DB.QueryContext(ctx, query, args...)
 }
 
-func (s *session) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+func (s *Session) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	conn, err := s.live(ctx)
 	if err != nil {
 		return nil, err
 	}
 	res, err := conn.ExecContext(ctx, query, args...)
 	if err != nil {
-		s.recheck()
+		s.Recheck()
 	}
 	return res, err
 }
 
-func (s *session) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
+func (s *Session) BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
 	conn, err := s.live(ctx)
 	if err != nil {
 		return nil, err
 	}
 	tx, err := conn.BeginTx(ctx, opts)
 	if err != nil {
-		s.recheck()
+		s.Recheck()
 	}
 	return tx, err
 }
 
 // Close ends the session. It waits for a running statement, so cancel that first.
-func (s *session) Close() error {
+func (s *Session) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.conn != nil {
 		s.conn.Close()
 		s.conn = nil
 	}
-	return s.db.Close()
+	return s.DB.Close()
+}
+
+// LoseConnection closes the connection as if the server had ended it. Tests use it.
+func (s *Session) LoseConnection() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.conn.Close()
 }

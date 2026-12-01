@@ -2,7 +2,6 @@ package tui
 
 import (
 	"context"
-	"cubby/internal/sqltext"
 	"fmt"
 	"os"
 	"slices"
@@ -12,6 +11,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 // The server tests run only when told where a server is, as host|port|user|password|database:
@@ -57,7 +59,7 @@ func mysqlDigits(alias string) string {
 		"SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9) " + alias
 }
 
-func connectionFromEnv(t *testing.T, sc serverCase) connection {
+func connectionFromEnv(t *testing.T, sc serverCase) db.Connection {
 	t.Helper()
 	v := os.Getenv(sc.env)
 	if v == "" {
@@ -67,11 +69,11 @@ func connectionFromEnv(t *testing.T, sc serverCase) connection {
 	if len(p) != 5 {
 		t.Fatalf("%s: want host|port|user|password|database", sc.env)
 	}
-	return connection{name: "it", kind: sc.kind, host: p[0], port: p[1], user: p[2], password: p[3], database: p[4], ssh: os.Getenv("CUBBY_TEST_SSH")}
+	return db.Connection{Name: "it", Kind: sc.kind, Host: p[0], Port: p[1], User: p[2], Password: p[3], Database: p[4], SSH: os.Getenv("CUBBY_TEST_SSH")}
 }
 
 // connected returns a model on connection c, as if the user pressed enter on it.
-func connected(t *testing.T, c connection) *model {
+func connected(t *testing.T, c db.Connection) *model {
 	t.Helper()
 	m := sized(t, 120, 30)
 	m.conns = append(m.conns, c)
@@ -97,18 +99,18 @@ func mustRun(t *testing.T, m *model, stmts ...string) {
 	}
 }
 
-func openNamed(t *testing.T, m *model, name string) *dbTable {
+func openNamed(t *testing.T, m *model, name string) *db.Table {
 	t.Helper()
 	m.focus = focusSidebar
 	for i, it := range m.sideItems() {
-		if it.table >= 0 && m.tables[it.table].name == name {
+		if it.table >= 0 && m.tables[it.table].Name == name {
 			m.sideCursor = i
 			press(m, "enter")
 			if m.failed {
 				t.Fatalf("open %s: %s", name, m.flash)
 			}
-			if !m.table().loaded || m.table().name != name {
-				t.Fatalf("open %s: got %s loaded=%v", name, m.table().name, m.table().loaded)
+			if !m.table().Loaded || m.table().Name != name {
+				t.Fatalf("open %s: got %s loaded=%v", name, m.table().Name, m.table().Loaded)
 			}
 			return m.table()
 		}
@@ -131,8 +133,8 @@ func openSchemaRow(t *testing.T, m *model, name string) {
 		t.Fatalf("open schema %s: got %q, %s", name, m.schema, m.flash)
 	}
 	for _, table := range m.tables {
-		if table.schema != name {
-			t.Fatalf("schema %s lists %s", name, table.name)
+		if table.Schema != name {
+			t.Fatalf("schema %s lists %s", name, table.Name)
 		}
 	}
 }
@@ -141,7 +143,7 @@ func scalar(t *testing.T, m *model, query string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := queryAll(ctx, m.db, query)
+	out, err := db.QueryAll(ctx, m.db, query)
 	if err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
@@ -174,7 +176,7 @@ func TestServers(t *testing.T) {
 			t.Run("metadata is not capped like results", func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				out, err := queryAll(ctx, m.db, "SELECT a.n FROM "+mysqlDigits("a")+", "+mysqlDigits("b")+", "+mysqlDigits("c")+", "+mysqlDigits("d"))
+				out, err := db.QueryAll(ctx, m.db, "SELECT a.n FROM "+mysqlDigits("a")+", "+mysqlDigits("b")+", "+mysqlDigits("c")+", "+mysqlDigits("d"))
 				if err != nil || len(out) != 10000 {
 					t.Fatalf("%d rows, %v", len(out), err)
 				}
@@ -185,8 +187,8 @@ func TestServers(t *testing.T) {
 					"CREATE TABLE cubby_checked (id INT PRIMARY KEY, v INT, CONSTRAINT cubby_checked_v CHECK (v > 0))")
 				defer mustRun(t, m, "DROP TABLE cubby_checked")
 				tb := openNamed(t, m, "cubby_checked")
-				if !slices.ContainsFunc(tb.meta[2].rows, func(r []string) bool { return r[0] == "cubby_checked_v" && r[1] == "CHECK" }) {
-					t.Fatalf("constraints %v", tb.meta[2].rows)
+				if !slices.ContainsFunc(tb.Meta[2].Rows, func(r []string) bool { return r[0] == "cubby_checked_v" && r[1] == "CHECK" }) {
+					t.Fatalf("constraints %v", tb.Meta[2].Rows)
 				}
 			})
 
@@ -202,31 +204,31 @@ func TestServers(t *testing.T) {
 				m := connected(t, c)
 				ref := openNamed(t, m, "cubby_ref")
 				// As if never opened, so following the key reads it.
-				big := m.tables[slices.IndexFunc(m.tables, func(t *dbTable) bool { return t.base == "cubby_big" })]
-				*big = dbTable{d: big.d, schema: big.schema, base: big.base, name: big.name, qualified: big.qualified, pk: -1}
+				big := m.tables[slices.IndexFunc(m.tables, func(t *db.Table) bool { return t.Base == "cubby_big" })]
+				*big = db.Table{Dialect: big.Dialect, Schema: big.Schema, Base: big.Base, Name: big.Name, Qualified: big.Qualified, PK: -1}
 				m.focus, m.rowCursor, m.colCursor = focusGrid, 1, 1
 				press(m, "o")
-				if m.failed || m.table() != big || !big.loaded || big.rows[m.rowCursor].cells[0] != "3" {
-					t.Fatalf("on %s: %s", m.table().name, m.flash)
+				if m.failed || m.table() != big || !big.Loaded || big.Rows[m.rowCursor].Cells[0] != "3" {
+					t.Fatalf("on %s: %s", m.table().Name, m.flash)
 				}
 				m.tableIdx = slices.Index(m.tables, ref)
 				m.rowCursor, m.colCursor = 0, 1
 				press(m, "o")
-				if m.failed || m.table() != big || big.rows[m.rowCursor].cells[0] != "1005" || len(big.rows) != maxRows+1 {
-					t.Fatalf("on %s with %d rows: %s", m.table().name, len(big.rows), m.flash)
+				if m.failed || m.table() != big || big.Rows[m.rowCursor].Cells[0] != "1005" || len(big.Rows) != db.MaxRows+1 {
+					t.Fatalf("on %s with %d rows: %s", m.table().Name, len(big.Rows), m.flash)
 				}
 				// Read once: following the key again finds the row among those loaded.
 				m.tableIdx = slices.Index(m.tables, ref)
 				m.rowCursor, m.colCursor = 0, 1
 				press(m, "o")
-				if len(big.rows) != maxRows+1 || big.rows[m.rowCursor].cells[0] != "1005" {
-					t.Fatalf("%d rows", len(big.rows))
+				if len(big.Rows) != db.MaxRows+1 || big.Rows[m.rowCursor].Cells[0] != "1005" {
+					t.Fatalf("%d rows", len(big.Rows))
 				}
 				// As after a reload, which reads only the table on screen: back reads it again.
-				*ref = dbTable{d: ref.d, schema: ref.schema, base: ref.base, name: ref.name, qualified: ref.qualified, pk: -1}
+				*ref = db.Table{Dialect: ref.Dialect, Schema: ref.Schema, Base: ref.Base, Name: ref.Name, Qualified: ref.Qualified, PK: -1}
 				press(m, "O")
-				if m.failed || m.table() != ref || !ref.loaded || ref.rows[m.rowCursor].cells[0] != "1" || m.colCursor != 1 {
-					t.Fatalf("on %s: %s", m.table().name, m.flash)
+				if m.failed || m.table() != ref || !ref.Loaded || ref.Rows[m.rowCursor].Cells[0] != "1" || m.colCursor != 1 {
+					t.Fatalf("on %s: %s", m.table().Name, m.flash)
 				}
 			})
 
@@ -241,15 +243,15 @@ func TestServers(t *testing.T) {
 
 			t.Run("large floats are written in full", func(t *testing.T) {
 				runSQL(t, m, map[string]string{"Postgres": "SELECT 1000000::float8", "MySQL": "SELECT CAST(1000000 AS DOUBLE)"}[sc.kind])
-				if got := m.resultGrid.rows[0][0]; got != "1000000" {
+				if got := m.resultGrid.Rows[0][0]; got != "1000000" {
 					t.Fatalf("got %q", got)
 				}
 			})
 
 			t.Run("metadata", func(t *testing.T) {
 				tb := openNamed(t, m, "cubby_users")
-				if tb.pk != 0 || tb.columns[1] != "email" {
-					t.Fatalf("pk=%d columns=%v", tb.pk, tb.columns)
+				if tb.PK != 0 || tb.Columns[1] != "email" {
+					t.Fatalf("pk=%d columns=%v", tb.PK, tb.Columns)
 				}
 				press(m, "2")
 				if s := m.View(); !strings.Contains(s, "email") || !strings.Contains(s, "true") {
@@ -260,7 +262,7 @@ func TestServers(t *testing.T) {
 					t.Fatalf("indexes:\n%s", s)
 				}
 				orders := openNamed(t, m, "cubby_orders")
-				joined := fmt.Sprint(orders.meta[2].rows)
+				joined := fmt.Sprint(orders.Meta[2].Rows)
 				if !strings.Contains(joined, "cubby_orders_fk") || !strings.Contains(joined, "cubby_users") {
 					t.Fatalf("constraints: %s", joined)
 				}
@@ -271,8 +273,8 @@ func TestServers(t *testing.T) {
 				press(m, "l", "e", "ctrl+u", "it's@x", "enter") // edit row 1
 				press(m, "G", "x")                              // delete row 3
 				press(m, "n")                                   // new row
-				last := len(m.table().rows) - 1
-				m.table().rows[last].cells[1] = "new@x"
+				last := len(m.table().Rows) - 1
+				m.table().Rows[last].Cells[1] = "new@x"
 				press(m, "ctrl+s", "enter")
 				if m.failed {
 					t.Fatalf("save: %s", m.flash)
@@ -286,8 +288,8 @@ func TestServers(t *testing.T) {
 				if got := scalar(t, m, "SELECT COUNT(*) FROM cubby_users WHERE email = 'new@x'"); got != "1" {
 					t.Fatalf("insert made %s", got)
 				}
-				if len(m.table().pending()) != 0 {
-					t.Fatalf("still pending: %v", m.table().pendingSQL())
+				if len(m.table().Pending()) != 0 {
+					t.Fatalf("still pending: %v", m.table().PendingSQL())
 				}
 			})
 
@@ -309,13 +311,13 @@ func TestServers(t *testing.T) {
 					t.Fatalf("stored %q", got)
 				}
 				// The row is read again, so it shows what the server stored.
-				if got := m.resultGrid.rows[1]; got[1] != "7.50" || got[0] != "20" {
+				if got := m.resultGrid.Rows[1]; got[1] != "7.50" || got[0] != "20" {
 					t.Fatalf("result row %v", got)
 				}
 				m.colCursor = 3
 				press(m, "o")
-				if m.failed || m.tab != 0 || m.table().base != "cubby_rhead" || m.table().rows[m.rowCursor].cells[1] != "two" {
-					t.Fatalf("on %s tab %d: %s", m.table().name, m.tab, m.flash)
+				if m.failed || m.tab != 0 || m.table().Base != "cubby_rhead" || m.table().Rows[m.rowCursor].Cells[1] != "two" {
+					t.Fatalf("on %s tab %d: %s", m.table().Name, m.tab, m.flash)
 				}
 				press(m, "O")
 				if m.tab != resultsTab || m.rowCursor != 1 {
@@ -329,7 +331,7 @@ func TestServers(t *testing.T) {
 				if m.failed {
 					t.Fatalf("decimal: %s", m.flash)
 				}
-				if got := tb.rows[0].cells[2]; got != "99.25" {
+				if got := tb.Rows[0].Cells[2]; got != "99.25" {
 					t.Fatalf("total = %q", got)
 				}
 				users := openNamed(t, m, "cubby_users")
@@ -338,7 +340,7 @@ func TestServers(t *testing.T) {
 				if m.failed {
 					t.Fatalf("timestamp: %s", m.flash)
 				}
-				if got := m.table().rows[0].cells[4]; !strings.HasPrefix(got, "2026-03-04 05:06:07") {
+				if got := m.table().Rows[0].Cells[4]; !strings.HasPrefix(got, "2026-03-04 05:06:07") {
 					t.Fatalf("seen = %q", got)
 				}
 			})
@@ -375,7 +377,7 @@ func TestServers(t *testing.T) {
 					t.Fatalf("save: %s", m.flash)
 				}
 				if got := scalar(t, m, "SELECT COUNT(*) FROM cubby_copies WHERE id = 2 AND v = 'it''s' AND upper_v = 'IT''S' AND raw IS NULL AND seen = '2026-03-04 05:06:07'"); got != "1" {
-					t.Fatalf("copy matched %s rows: %v", got, m.table().rows)
+					t.Fatalf("copy matched %s rows: %v", got, m.table().Rows)
 				}
 			})
 
@@ -404,7 +406,7 @@ func TestServers(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				words, err := queryAll(ctx, m.db, query)
+				words, err := db.QueryAll(ctx, m.db, query)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -432,7 +434,7 @@ func TestServers(t *testing.T) {
 					if !strings.Contains(join, "NATURAL") && !strings.Contains(join, "CROSS") {
 						query += " ON a.id = b.user_id"
 					}
-					if _, err := queryAll(ctx, m.db, query); err != nil {
+					if _, err := db.QueryAll(ctx, m.db, query); err != nil {
 						t.Errorf("%s: %v", query, err)
 					}
 				}
@@ -442,7 +444,7 @@ func TestServers(t *testing.T) {
 				// A model of its own: BEGIN marks a session as holding state for good.
 				m := connected(t, c)
 				for _, tb := range m.tables {
-					if tb.base == "cubby_orders" && tb.loaded {
+					if tb.Base == "cubby_orders" && tb.Loaded {
 						t.Fatal("cubby_orders is already open, so its columns would not be fetched")
 					}
 				}
@@ -463,7 +465,7 @@ func TestServers(t *testing.T) {
 				if after := scalar(t, m, sc.sessionID); after != before {
 					t.Fatalf("session moved from %s to %s", before, after)
 				}
-				if !m.db.inTransaction() {
+				if !m.db.InTransaction() {
 					t.Fatal("transaction ended")
 				}
 				mustRun(t, m, "ROLLBACK")
@@ -484,7 +486,7 @@ func TestServers(t *testing.T) {
 						t.Fatalf("%q gave %q", typed, got)
 					}
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-					_, err := queryAll(ctx, m.db, want)
+					_, err := db.QueryAll(ctx, m.db, want)
 					cancel()
 					if err != nil {
 						t.Fatalf("%s: %v", want, err)
@@ -494,16 +496,16 @@ func TestServers(t *testing.T) {
 
 			t.Run("a column read does not wait for a running statement", func(t *testing.T) {
 				// A session of its own: cancelling the statement can end its session.
-				db, err := openConnection(c)
+				sess, err := db.OpenConnection(c)
 				if err != nil {
 					t.Fatal(err)
 				}
-				defer db.Close()
+				defer sess.Close()
 				ctx, cancel := context.WithCancel(context.Background())
 				finished := make(chan struct{})
 				go func() {
 					defer close(finished)
-					if rows, err := db.QueryContext(ctx, sc.slowQuery); err == nil {
+					if rows, err := sess.QueryContext(ctx, sc.slowQuery); err == nil {
 						rows.Close()
 					}
 				}()
@@ -513,11 +515,11 @@ func TestServers(t *testing.T) {
 				}()
 				time.Sleep(500 * time.Millisecond) // Let the statement reach the server.
 				start := time.Now()
-				aside, err := db.QueryAside(ctx, d.ColumnsSQL(), m.table().schema, "cubby_orders")
+				aside, err := sess.QueryAside(ctx, d.ColumnsSQL(), m.table().Schema, "cubby_orders")
 				if err != nil {
 					t.Fatal(err)
 				}
-				_, data, _, err := readRows(aside, 0, nil)
+				_, data, _, err := db.ReadRows(aside, 0, nil)
 				if err != nil || len(data) != 3 {
 					t.Fatalf("columns = %v, err = %v", data, err)
 				}
@@ -528,11 +530,11 @@ func TestServers(t *testing.T) {
 
 			t.Run("tables without a single-column key are read-only", func(t *testing.T) {
 				for _, name := range []string{"cubby_pair", "cubby_nokey"} {
-					if tb := openNamed(t, m, name); tb.pk != -1 {
-						t.Errorf("%s pk = %d", name, tb.pk)
+					if tb := openNamed(t, m, name); tb.PK != -1 {
+						t.Errorf("%s pk = %d", name, tb.PK)
 					}
 					press(m, "n")
-					if len(m.table().rows) != 0 {
+					if len(m.table().Rows) != 0 {
 						t.Errorf("%s accepted a new row", name)
 					}
 				}
@@ -541,7 +543,7 @@ func TestServers(t *testing.T) {
 			t.Run("a vanished row fails the whole save", func(t *testing.T) {
 				openNamed(t, m, "cubby_users")
 				press(m, "G", "l", "e", "ctrl+u", "stale@x", "enter", "g", "l", "e", "ctrl+u", "kept@x", "enter")
-				id := m.table().rows[len(m.table().rows)-1].orig[0]
+				id := m.table().Rows[len(m.table().Rows)-1].Orig[0]
 				if _, err := m.db.ExecContext(context.Background(), "DELETE FROM cubby_users WHERE id = "+id); err != nil {
 					t.Fatal(err)
 				}
@@ -553,8 +555,8 @@ func TestServers(t *testing.T) {
 					t.Fatal("first change was not rolled back")
 				}
 				press(m, "u", "u")
-				if len(m.table().pending()) != 0 {
-					t.Fatalf("pending = %v", m.table().pendingSQL())
+				if len(m.table().Pending()) != 0 {
+					t.Fatalf("pending = %v", m.table().PendingSQL())
 				}
 			})
 
@@ -573,7 +575,7 @@ func TestServers(t *testing.T) {
 					t.Fatalf("view is %dx%d", w, h)
 				}
 				press(m, "j", "l", "l", "l", "e", "enter")
-				if got := tb.pendingSQL(); len(got) != 0 {
+				if got := tb.PendingSQL(); len(got) != 0 {
 					t.Fatalf("opening and closing the editor changed the row: %v", got)
 				}
 				press(m, "g")
@@ -582,8 +584,8 @@ func TestServers(t *testing.T) {
 			t.Run("results over the cap return quickly", func(t *testing.T) {
 				start := time.Now()
 				mustRun(t, m, sc.longQuery)
-				if len(m.resultGrid.rows) != maxRows || !strings.Contains(m.resultMsg, "more rows exist") {
-					t.Fatalf("rows %d: %s", len(m.resultGrid.rows), m.resultMsg)
+				if len(m.resultGrid.Rows) != db.MaxRows || !strings.Contains(m.resultMsg, "more rows exist") {
+					t.Fatalf("rows %d: %s", len(m.resultGrid.Rows), m.resultMsg)
 				}
 				if took := time.Since(start); took > 20*time.Second {
 					t.Fatalf("took %s", took)
@@ -649,16 +651,16 @@ func TestServers(t *testing.T) {
 				mustRun(t, m, start)
 				tb := openNamed(t, m, "cubby_users")
 				m.setTab(0)
-				before := tb.rows[0].cells[2]
-				tb.rows[0].cells[2] = "in-tx"
+				before := tb.Rows[0].Cells[2]
+				tb.Rows[0].Cells[2] = "in-tx"
 				m.focus = focusGrid
 				press(m, "ctrl+s")
 				if m.screen != screenMain || !strings.Contains(m.flash, "transaction is open") {
 					t.Fatalf("screen %v flash %q", m.screen, m.flash)
 				}
-				tb.rows[0].cells[2] = before
+				tb.Rows[0].Cells[2] = before
 				mustRun(t, m, "ROLLBACK")
-				if m.db.inTransaction() {
+				if m.db.InTransaction() {
 					t.Fatal("still in a transaction after ROLLBACK")
 				}
 			})
@@ -666,7 +668,7 @@ func TestServers(t *testing.T) {
 			t.Run("a killed session is reported once, then replaced", func(t *testing.T) {
 				start := map[string]string{"Postgres": "BEGIN", "MySQL": "START TRANSACTION"}[sc.kind]
 				mustRun(t, m, start)
-				other, err := openConnection(c)
+				other, err := db.OpenConnection(c)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -677,7 +679,7 @@ func TestServers(t *testing.T) {
 					t.Fatal(err)
 				}
 				// The session checks its connection at most once a second: skip the wait.
-				m.db.recheck()
+				m.db.Recheck()
 				runSQL(t, m, "UPDATE cubby_users SET name = 'after-kill' WHERE id = 1")
 				if !m.resultFailed || !strings.Contains(m.resultMsg, "connection was lost") {
 					t.Fatalf("failed=%v msg=%q", m.resultFailed, m.resultMsg)
@@ -690,8 +692,8 @@ func TestServers(t *testing.T) {
 
 			t.Run("a lost session without state is replaced silently", func(t *testing.T) {
 				fresh := connected(t, c)
-				fresh.db.conn.Close()
-				fresh.db.recheck()
+				fresh.db.LoseConnection()
+				fresh.db.Recheck()
 				mustRun(t, fresh, "SELECT 1")
 			})
 
@@ -700,7 +702,7 @@ func TestServers(t *testing.T) {
 				s := connected(t, c)
 				mustRun(t, s, start, "UPDATE cubby_users SET name = 'switched' WHERE id = 1")
 				second := c
-				second.name = "second"
+				second.Name = "second"
 				s.conns = append(s.conns, second)
 				s.focus = focusSidebar
 				s.selectConnRow(1)
@@ -726,12 +728,12 @@ func TestServers(t *testing.T) {
 			t.Run("tables load only when opened", func(t *testing.T) {
 				fresh := connected(t, c)
 				for _, tb := range fresh.tables {
-					if tb.loaded != (tb == fresh.table()) {
-						t.Errorf("%s loaded = %v", tb.name, tb.loaded)
+					if tb.Loaded != (tb == fresh.table()) {
+						t.Errorf("%s loaded = %v", tb.Name, tb.Loaded)
 					}
 				}
-				if tb := openNamed(t, fresh, "cubby_orders"); len(tb.rows) != 1 {
-					t.Fatalf("rows = %d", len(tb.rows))
+				if tb := openNamed(t, fresh, "cubby_orders"); len(tb.Rows) != 1 {
+					t.Fatalf("rows = %d", len(tb.Rows))
 				}
 			})
 
@@ -744,8 +746,8 @@ func TestServers(t *testing.T) {
 					t.Fatal(m.flash)
 				}
 				tb := openNamed(t, m, "cubby_orders")
-				if len(tb.pending()) != 1 {
-					t.Fatalf("orders pending = %v", tb.pendingSQL())
+				if len(tb.Pending()) != 1 {
+					t.Fatalf("orders pending = %v", tb.PendingSQL())
 				}
 				press(m, "u")
 			})
@@ -757,8 +759,8 @@ func TestServers(t *testing.T) {
 				if !m.failed || !strings.Contains(m.flash, "Nothing saved") {
 					t.Fatalf("flash = %q", m.flash)
 				}
-				if len(m.table().pending()) != 2 {
-					t.Fatalf("pending = %v", m.table().pendingSQL())
+				if len(m.table().Pending()) != 2 {
+					t.Fatalf("pending = %v", m.table().PendingSQL())
 				}
 				if got := scalar(t, m, "SELECT COUNT(*) FROM cubby_users WHERE email = 'dup@x'"); got != "0" {
 					t.Fatal("transaction was not rolled back")
@@ -781,7 +783,7 @@ func TestServers(t *testing.T) {
 				if m.tab != resultsTab || m.resultFailed {
 					t.Fatalf("tab %d: %s", m.tab, m.resultMsg)
 				}
-				if m.resultGrid.headers[0] != "total" || m.resultGrid.rows[0][0] != "1" {
+				if m.resultGrid.Headers[0] != "total" || m.resultGrid.Rows[0][0] != "1" {
 					t.Fatalf("result = %+v", m.resultGrid)
 				}
 				if !strings.Contains(m.View(), "total") {
@@ -828,9 +830,9 @@ func TestServers(t *testing.T) {
 				if sc.kind == "MySQL" {
 					// No database selected: only the opened database's tables are listed.
 					noDB := c
-					noDB.database = ""
+					noDB.Database = ""
 					m := connected(t, noDB)
-					defer m.conns[len(m.conns)-1].db.Close()
+					defer m.conns[len(m.conns)-1].DB.Close()
 					if !m.browsing || len(m.tables) != 0 || !strings.Contains(m.flash, "schema(s)") {
 						t.Fatalf("browsing=%v tables=%d flash=%q", m.browsing, len(m.tables), m.flash)
 					}
@@ -859,8 +861,8 @@ func TestServers(t *testing.T) {
 				conn, home := c, "public"
 				var leave, enter string
 				if sc.kind == "MySQL" {
-					conn.database, home = "", c.database
-					enter = "USE " + c.database
+					conn.Database, home = "", c.Database
+					enter = "USE " + c.Database
 				} else {
 					leave, enter = "SET search_path = ''", "SET search_path = public"
 				}
@@ -893,8 +895,8 @@ func TestServers(t *testing.T) {
 					t.Fatalf("%s lists %v", home, got)
 				}
 				tb := openNamed(t, m, "cubby_users")
-				if tb.pk != 0 || len(tb.rows) == 0 {
-					t.Fatalf("pk=%d rows=%d", tb.pk, len(tb.rows))
+				if tb.PK != 0 || len(tb.Rows) == 0 {
+					t.Fatalf("pk=%d rows=%d", tb.PK, len(tb.Rows))
 				}
 
 				// The search covers the open schema, and finds a table to open.
@@ -903,8 +905,8 @@ func TestServers(t *testing.T) {
 					t.Fatalf("search lists %s", got)
 				}
 				press(m, "enter")
-				if m.failed || m.table().base != "cubby_orders" || !m.table().loaded {
-					t.Fatalf("opened %s: %s", m.table().name, m.flash)
+				if m.failed || m.table().Base != "cubby_orders" || !m.table().Loaded {
+					t.Fatalf("opened %s: %s", m.table().Name, m.flash)
 				}
 
 				// Opening a schema clears the search, and a write keeps the schema open.
@@ -928,7 +930,7 @@ func TestServers(t *testing.T) {
 				conn := c
 				var leave string
 				if sc.kind == "MySQL" {
-					conn.database = ""
+					conn.Database = ""
 				} else {
 					leave = "SET search_path = ''"
 				}
@@ -1002,8 +1004,8 @@ func TestServers(t *testing.T) {
 					onSchema("cubby_made")
 					press(m, "e", "ctrl+u", "cubby_renamed", "enter", "enter")
 					ok("rename")
-					if m.schema != "cubby_renamed" || m.db.selectedSchema() != "cubby_renamed" || !slices.Contains(sidebarTables(m), "t") {
-						t.Fatalf("schema=%q selected=%q tables=%v", m.schema, m.db.selectedSchema(), sidebarTables(m))
+					if m.schema != "cubby_renamed" || m.db.SelectedSchema() != "cubby_renamed" || !slices.Contains(sidebarTables(m), "t") {
+						t.Fatalf("schema=%q selected=%q tables=%v", m.schema, m.db.SelectedSchema(), sidebarTables(m))
 					}
 					if got := scalar(t, m, "SELECT id FROM t"); got != "7" {
 						t.Fatalf("id = %q", got)
@@ -1024,8 +1026,8 @@ func TestServers(t *testing.T) {
 				// Dropping the open schema closes it, and the session forgets it.
 				press(m, "x", "enter")
 				ok("drop")
-				if m.schema != "" || m.db.selectedSchema() != "" || len(m.tables) != 0 || m.table() != noSchema {
-					t.Fatalf("schema=%q selected=%q tables=%d", m.schema, m.db.selectedSchema(), len(m.tables))
+				if m.schema != "" || m.db.SelectedSchema() != "" || len(m.tables) != 0 || m.table() != noSchema {
+					t.Fatalf("schema=%q selected=%q tables=%d", m.schema, m.db.SelectedSchema(), len(m.tables))
 				}
 				if slices.Contains(m.schemas, "cubby_made") || slices.Contains(m.schemas, "cubby_renamed") {
 					t.Fatalf("schemas = %v", m.schemas)
@@ -1037,7 +1039,7 @@ func TestServers(t *testing.T) {
 				conn, home := c, "public"
 				var leave string
 				if sc.kind == "MySQL" {
-					conn.database, home = "", c.database
+					conn.Database, home = "", c.Database
 				} else {
 					leave = "SET search_path = ''"
 				}
@@ -1057,10 +1059,10 @@ func TestServers(t *testing.T) {
 				v := func() string {
 					t.Helper()
 					mustRun(t, m, "SELECT v FROM same")
-					if len(m.resultGrid.rows) != 1 {
-						t.Fatalf("rows = %v", m.resultGrid.rows)
+					if len(m.resultGrid.Rows) != 1 {
+						t.Fatalf("rows = %v", m.resultGrid.Rows)
 					}
-					return m.resultGrid.rows[0][0]
+					return m.resultGrid.Rows[0][0]
 				}
 
 				openSchemaRow(t, m, "cubby_other")
@@ -1070,7 +1072,7 @@ func TestServers(t *testing.T) {
 				if !strings.Contains(m.viewTitle(), "cubby_other") {
 					t.Fatalf("title: %s", m.viewTitle())
 				}
-				if got := openNamed(t, m, "same").completionText(false); got != "same" {
+				if got := completionText(openNamed(t, m, "same"), false); got != "same" {
 					t.Fatalf("completion = %q", got)
 				}
 
@@ -1088,9 +1090,9 @@ func TestServers(t *testing.T) {
 				// A lost connection comes back in the same schema.
 				id := scalar(t, m, sc.sessionID)
 				killer := connected(t, c)
-				defer killer.conns[len(killer.conns)-1].db.Close()
+				defer killer.conns[len(killer.conns)-1].DB.Close()
 				runSQL(t, killer, fmt.Sprintf(sc.kill, id))
-				m.db.recheck()
+				m.db.Recheck()
 				for i := 0; i < 2; i++ { // the first run may report the loss
 					runSQL(t, m, "SELECT v FROM same")
 				}
@@ -1128,7 +1130,7 @@ func TestServers(t *testing.T) {
 
 			t.Run("a connection that names its database lists tables, not databases", func(t *testing.T) {
 				m := connected(t, c)
-				if m.browsing || m.databases || m.conns[0].opened != nil || m.db != m.conns[0].db {
+				if m.browsing || m.databases || m.conns[0].Opened != nil || m.db != m.conns[0].DB {
 					t.Fatalf("browsing=%v databases=%v", m.browsing, m.databases)
 				}
 				if !slices.Contains(sidebarTables(m), "cubby_users") {
@@ -1144,8 +1146,8 @@ func TestServers(t *testing.T) {
 
 			t.Run("wrong password stays on the current connection", func(t *testing.T) {
 				bad := c
-				bad.password = "wrong-secret-value"
-				bad.name = "bad"
+				bad.Password = "wrong-secret-value"
+				bad.Name = "bad"
 				m := sized(t, 120, 30)
 				m.conns = append(m.conns, bad)
 				m.focus = focusSidebar
@@ -1154,7 +1156,7 @@ func TestServers(t *testing.T) {
 				if !m.failed || m.activeConn != -1 || !strings.Contains(m.flash, "Could not connect") {
 					t.Fatalf("active=%d flash=%q", m.activeConn, m.flash)
 				}
-				if strings.Contains(m.flash, bad.password) {
+				if strings.Contains(m.flash, bad.Password) {
 					t.Fatalf("password leaked: %q", m.flash)
 				}
 				if strings.Contains(m.flash, "\n") {
@@ -1171,12 +1173,12 @@ func TestServers(t *testing.T) {
 					press(f, "l")
 				}
 				press(f, "tab")
-				f.form[inHost].SetValue(c.host)
-				f.form[inPort].SetValue(c.port)
-				f.form[inUser].SetValue(c.user)
-				f.form[inPass].SetValue(c.password)
-				f.form[inDB].SetValue(c.database)
-				f.form[inSSH].SetValue(c.ssh)
+				f.form[inHost].SetValue(c.Host)
+				f.form[inPort].SetValue(c.Port)
+				f.form[inUser].SetValue(c.User)
+				f.form[inPass].SetValue(c.Password)
+				f.form[inDB].SetValue(c.Database)
+				f.form[inSSH].SetValue(c.SSH)
 				press(f, "ctrl+t")
 				if !f.formOK || f.formMsg != "Connected" {
 					t.Fatalf("test: %s", f.formMsg)
@@ -1215,7 +1217,7 @@ func openDatabaseRow(t *testing.T, m *model, name string) {
 	m.focus = focusSidebar
 	m.selectSchemaRow(i)
 	press(m, "enter")
-	if m.failed || m.schema != name || m.db.database != name || m.conns[m.activeConn].opened != m.db {
+	if m.failed || m.schema != name || m.db.Database != name || m.conns[m.activeConn].Opened != m.db {
 		t.Fatalf("open database %s: got %q, %s", name, m.schema, m.flash)
 	}
 	if got := scalar(t, m, "SELECT current_database()"); got != name {
@@ -1225,7 +1227,7 @@ func openDatabaseRow(t *testing.T, m *model, name string) {
 
 // postgresDatabases checks a Postgres connection without a database, on a server with
 // two more databases. The connection lands in the database named after the user.
-func postgresDatabases(t *testing.T, c connection) {
+func postgresDatabases(t *testing.T, c db.Connection) {
 	const a, b, gone = "cubby_db_a", "cubby_db_b", "cubby_db_gone"
 	admin := connected(t, c)
 	drop := func() {
@@ -1244,16 +1246,16 @@ func postgresDatabases(t *testing.T, c connection) {
 		b: {"CREATE TABLE cubby_in_b (id INT PRIMARY KEY)"},
 	} {
 		in := c
-		in.database = name
+		in.Database = name
 		setup := connected(t, in)
 		mustRun(t, setup, stmts...)
 		setup.closeAll()
 	}
 
 	conn := c
-	conn.database, conn.name = "", "server"
+	conn.Database, conn.Name = "", "server"
 	m := connected(t, conn)
-	base := m.conns[0].db
+	base := m.conns[0].DB
 	if !m.browsing || !m.databases || m.schema != "" || len(m.tables) != 0 || m.db != base {
 		t.Fatalf("browsing=%v databases=%v schema=%q tables=%d", m.browsing, m.databases, m.schema, len(m.tables))
 	}
@@ -1278,8 +1280,8 @@ func postgresDatabases(t *testing.T, c connection) {
 	if got := sideNames(m); fmt.Sprint(got) != "[cubby_in_a cubby_side.cubby_aside]" {
 		t.Fatalf("%s lists %v", a, got)
 	}
-	if tb := openNamed(t, m, "cubby_in_a"); len(tb.rows) != 1 || tb.pk != 0 {
-		t.Fatalf("rows=%d pk=%d", len(tb.rows), tb.pk)
+	if tb := openNamed(t, m, "cubby_in_a"); len(tb.Rows) != 1 || tb.PK != 0 {
+		t.Fatalf("rows=%d pk=%d", len(tb.Rows), tb.PK)
 	}
 	if title := m.viewTitle(); !strings.Contains(title, a) {
 		t.Fatalf("title = %s", title)
@@ -1302,15 +1304,15 @@ func postgresDatabases(t *testing.T, c connection) {
 	if got := sideNames(m); fmt.Sprint(got) != "[cubby_in_b]" {
 		t.Fatalf("%s lists %v", b, got)
 	}
-	if err := first.db.Ping(); err == nil {
+	if err := first.DB.Ping(); err == nil {
 		t.Fatalf("the session on %s stayed open", a)
 	}
 	waitForNoSessions(t, admin, a)
 
 	// The editor runs on the open database, and a write there reloads its tables.
 	runSQL(t, m, "SELECT current_database()")
-	if m.resultFailed || len(m.resultGrid.rows) != 1 || m.resultGrid.rows[0][0] != b {
-		t.Fatalf("query ran in %v: %s", m.resultGrid.rows, m.resultMsg)
+	if m.resultFailed || len(m.resultGrid.Rows) != 1 || m.resultGrid.Rows[0][0] != b {
+		t.Fatalf("query ran in %v: %s", m.resultGrid.Rows, m.resultMsg)
 	}
 	mustRun(t, m, "CREATE TABLE cubby_more (id INT)")
 	if got := sideNames(m); m.schema != b || !slices.Contains(got, "cubby_more") {
@@ -1322,15 +1324,15 @@ func postgresDatabases(t *testing.T, c connection) {
 	m.focus = focusSidebar
 	m.selectSchemaRow(slices.Index(m.schemas, b))
 	press(m, "enter")
-	if m.schema != "" || m.db != base || m.conns[0].opened != nil {
+	if m.schema != "" || m.db != base || m.conns[0].Opened != nil {
 		t.Fatalf("schema=%q", m.schema)
 	}
-	if err := second.db.Ping(); err == nil {
+	if err := second.DB.Ping(); err == nil {
 		t.Fatalf("the session on %s stayed open", b)
 	}
 	runSQL(t, m, "SELECT current_database()")
-	if m.resultFailed || m.resultGrid.rows[0][0] == b {
-		t.Fatalf("query ran in %v: %s", m.resultGrid.rows, m.resultMsg)
+	if m.resultFailed || m.resultGrid.Rows[0][0] == b {
+		t.Fatalf("query ran in %v: %s", m.resultGrid.Rows, m.resultMsg)
 	}
 	waitForNoSessions(t, admin, b)
 
@@ -1342,13 +1344,13 @@ func postgresDatabases(t *testing.T, c connection) {
 	m.focus = focusSidebar
 	m.selectConnRow(0)
 	press(m, "enter")
-	if !m.failed || !strings.Contains(m.flash, "but closed "+a) || !m.conns[0].connected {
+	if !m.failed || !strings.Contains(m.flash, "but closed "+a) || !m.conns[0].Connected {
 		t.Fatalf("flash = %q", m.flash)
 	}
-	if m.db != base || m.conns[0].opened != nil || m.schema != "" || slices.Contains(m.schemas, a) {
+	if m.db != base || m.conns[0].Opened != nil || m.schema != "" || slices.Contains(m.schemas, a) {
 		t.Fatalf("schema=%q databases=%v", m.schema, m.schemas)
 	}
-	if err := dropped.db.Ping(); err == nil {
+	if err := dropped.DB.Ping(); err == nil {
 		t.Fatalf("the session on %s stayed open", a)
 	}
 	openDatabaseRow(t, m, b)
@@ -1373,19 +1375,19 @@ func waitForNoSessions(t *testing.T, m *model, name string) {
 
 func TestSwitchingIsRefusedWithPendingEdits(t *testing.T) {
 	m := offline(t, 120, 30)
-	m.conns = append(m.conns, connection{name: "other", kind: "MySQL", host: "127.0.0.1", port: "1"})
+	m.conns = append(m.conns, db.Connection{Name: "other", Kind: "MySQL", Host: "127.0.0.1", Port: "1"})
 	press(m, "x")
 	m.focus = focusSidebar
 	m.selectConnRow(1)
 	press(m, "enter")
-	if !m.failed || m.activeConn != 0 || len(m.table().pending()) != 1 {
-		t.Fatalf("active=%d pending=%d flash=%q", m.activeConn, len(m.table().pending()), m.flash)
+	if !m.failed || m.activeConn != 0 || len(m.table().Pending()) != 1 {
+		t.Fatalf("active=%d pending=%d flash=%q", m.activeConn, len(m.table().Pending()), m.flash)
 	}
 }
 
 func TestRemovingConnection(t *testing.T) {
 	m := offline(t, 120, 30)
-	m.conns = append(m.conns, connection{name: "a", kind: "MySQL"}, connection{name: "b", kind: "MySQL"})
+	m.conns = append(m.conns, db.Connection{Name: "a", Kind: "MySQL"}, db.Connection{Name: "b", Kind: "MySQL"})
 	m.focus = focusSidebar
 	m.selectConnRow(0)
 	press(m, "x")
@@ -1394,7 +1396,7 @@ func TestRemovingConnection(t *testing.T) {
 	}
 	m.selectConnRow(1)
 	press(m, "x")
-	if len(m.conns) != 2 || m.conns[1].name != "b" {
+	if len(m.conns) != 2 || m.conns[1].Name != "b" {
 		t.Fatalf("conns = %+v", m.conns)
 	}
 }
@@ -1415,7 +1417,7 @@ func TestKeysWaitWhileBusyAndEscCancels(t *testing.T) {
 	go func() { done <- cmd() }()
 	<-started
 	press(m, "G", "x", "q")
-	if len(m.table().pending()) != 0 {
+	if len(m.table().Pending()) != 0 {
 		t.Fatal("a key acted while busy")
 	}
 	if !strings.Contains(m.View(), "Working") {
@@ -1434,7 +1436,7 @@ func TestSidebarScrollsToCursor(t *testing.T) {
 	m.tables = nil
 	for i := 0; i < 60; i++ {
 		name := fmt.Sprintf("t%02d", i)
-		m.tables = append(m.tables, &dbTable{d: sqltext.Postgres, schema: "public", base: name, name: name})
+		m.tables = append(m.tables, &db.Table{Dialect: sqltext.Postgres, Schema: "public", Base: name, Name: name})
 	}
 	m.tables = append(m.tables, users)
 	m.focus = focusSidebar
@@ -1450,7 +1452,7 @@ func TestSidebarScrollsToCursor(t *testing.T) {
 
 func TestWideTextKeepsTheGridAligned(t *testing.T) {
 	m := offline(t, 100, 24)
-	m.table().rows[0].cells[2] = "日本語の名前がとても長いです日本語の名前がとても長いです"
+	m.table().Rows[0].Cells[2] = "日本語の名前がとても長いです日本語の名前がとても長いです"
 	if w := lipgloss.Width(m.View()); w > 100 {
 		t.Fatalf("width = %d", w)
 	}
@@ -1458,48 +1460,6 @@ func TestWideTextKeepsTheGridAligned(t *testing.T) {
 	view := m.View()
 	if w := lipgloss.Width(view); w > 100 {
 		t.Fatalf("width = %d:\n%s", w, view)
-	}
-}
-
-func TestConnectionDSN(t *testing.T) {
-	secret := `p@ss:w/rd?&#%`
-	cases := []struct {
-		c      connection
-		driver string
-		has    []string
-	}{
-		{
-			connection{kind: "Postgres", host: "db", port: "5432", user: "me", password: secret, database: "shop"},
-			"pgx",
-			[]string{"sslmode=prefer", "simple_protocol", "db:5432", "/shop"},
-		},
-		{
-			connection{kind: "Postgres", host: "::1", port: "5432", options: "sslmode=verify-full&sslrootcert=/ca.pem"},
-			"pgx",
-			[]string{"sslmode=verify-full", "[::1]:5432", "sslrootcert=%2Fca.pem"},
-		},
-		{
-			connection{kind: "MySQL", host: "db", port: "3306", user: "me", password: secret, database: "shop", options: "tls=true"},
-			"mysql",
-			[]string{"tcp(db:3306)/shop", "clientFoundRows=true", "tls=preferred", "tls=true"},
-		},
-	}
-	for _, c := range cases {
-		driver, dsn, err := connectionDSN(c.c)
-		if err != nil {
-			t.Fatalf("%s: %v", c.c.kind, err)
-		}
-		if driver != c.driver {
-			t.Errorf("%s driver = %s", c.c.kind, driver)
-		}
-		for _, want := range c.has {
-			if !strings.Contains(dsn, want) {
-				t.Errorf("%s dsn %q lacks %q", c.c.kind, dsn, want)
-			}
-		}
-	}
-	if _, _, err := connectionDSN(connection{kind: "Postgres", options: "a=%zz"}); err == nil {
-		t.Error("bad options were accepted")
 	}
 }
 
@@ -1512,7 +1472,7 @@ func TestReadOnlyConnection(t *testing.T) {
 			mustRun(t, rw, "DROP TABLE IF EXISTS cubby_ro", "CREATE TABLE cubby_ro (id INT PRIMARY KEY, v INT)", "INSERT INTO cubby_ro VALUES (1, 1)")
 			defer mustRun(t, rw, "DROP TABLE cubby_ro")
 
-			c.readOnly = true
+			c.ReadOnly = true
 			m := connected(t, c)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
@@ -1529,8 +1489,8 @@ func TestReadOnlyConnection(t *testing.T) {
 					t.Fatalf("got %q", got)
 				}
 				tb := openNamed(t, m, "cubby_ro")
-				if len(tb.rows) != 1 {
-					t.Fatalf("rows %v", tb.rows)
+				if len(tb.Rows) != 1 {
+					t.Fatalf("rows %v", tb.Rows)
 				}
 			})
 
@@ -1549,7 +1509,7 @@ func TestReadOnlyConnection(t *testing.T) {
 			t.Run("the server refuses writes", serverRefuses)
 
 			t.Run("the server refuses a write in a transaction", func(t *testing.T) {
-				if err := applyChanges(ctx, m.db, []change{{sql: insert, preview: insert}}); err == nil {
+				if err := db.ApplyChanges(ctx, m.db, []db.Change{{SQL: insert, Preview: insert}}); err == nil {
 					t.Fatal("the server committed a write")
 				}
 			})
@@ -1560,13 +1520,13 @@ func TestReadOnlyConnection(t *testing.T) {
 				if _, err := killer.db.ExecContext(ctx, fmt.Sprintf(sc.kill, id)); err != nil {
 					t.Fatal(err)
 				}
-				m.db.recheck()
+				m.db.Recheck()
 				deadline := time.Now().Add(10 * time.Second)
 				for scalarErr(ctx, m, sc.sessionID) == id || scalarErr(ctx, m, sc.sessionID) == "" {
 					if time.Now().After(deadline) {
 						t.Fatal("the session did not get a new connection")
 					}
-					m.db.recheck()
+					m.db.Recheck()
 					time.Sleep(100 * time.Millisecond)
 				}
 				serverRefuses(t)
@@ -1590,11 +1550,11 @@ func TestEditOpenConnection(t *testing.T) {
 			m.selectConnRow(0)
 
 			t.Run("a new name keeps the session", func(t *testing.T) {
-				db := m.db
+				sess := m.db
 				press(m, "e")
 				m.form[inName].SetValue("renamed")
 				press(m, "ctrl+s")
-				if m.db != db || m.activeConn != 0 || m.conns[0].name != "renamed" || !m.conns[0].connected {
+				if m.db != sess || m.activeConn != 0 || m.conns[0].Name != "renamed" || !m.conns[0].Connected {
 					t.Fatalf("active %d, conn %+v", m.activeConn, m.conns[0])
 				}
 			})
@@ -1602,7 +1562,7 @@ func TestEditOpenConnection(t *testing.T) {
 			t.Run("another change closes the session, and the next connect uses it", func(t *testing.T) {
 				old := m.db
 				press(m, "e", "shift+tab", " ", "ctrl+s")
-				if m.db != nil || m.activeConn != -1 || m.conns[0].connected || m.conns[0].db != nil || len(m.tables) != 0 {
+				if m.db != nil || m.activeConn != -1 || m.conns[0].Connected || m.conns[0].DB != nil || len(m.tables) != 0 {
 					t.Fatalf("active %d, conn %+v", m.activeConn, m.conns[0])
 				}
 				if err := old.PingContext(ctx); err == nil {
@@ -1625,7 +1585,7 @@ func TestEditOpenConnection(t *testing.T) {
 
 // scalarErr reads one value, or nothing while the session reports its lost connection.
 func scalarErr(ctx context.Context, m *model, query string) string {
-	out, err := queryAll(ctx, m.db, query)
+	out, err := db.QueryAll(ctx, m.db, query)
 	if err != nil || len(out) == 0 {
 		return ""
 	}

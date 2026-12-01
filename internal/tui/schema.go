@@ -2,13 +2,15 @@ package tui
 
 import (
 	"context"
-	"cubby/internal/sqltext"
 	"slices"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"cubby/internal/db"
+	"cubby/internal/sqltext"
 )
 
 // schemaChange is a change to a schema, on its way through the name box and the
@@ -38,7 +40,7 @@ func (m *model) refuseSchemaChange() bool {
 	}
 	// On MySQL the statement would commit the transaction, and on Postgres a rollback
 	// would undo the statement.
-	if m.db != nil && m.db.inTransaction() {
+	if m.db != nil && m.db.InTransaction() {
 		m.flash, m.failed = "A transaction is open: run COMMIT or ROLLBACK before "+action, true
 		return true
 	}
@@ -71,7 +73,7 @@ func (m *model) dropSchema(name string) {
 	if m.refuseSchemaChange() {
 		return
 	}
-	shown := cleanCell(name)
+	shown := sqltext.Printable(name)
 	title := "Drop schema " + shown + " and every table in it? This cannot be undone."
 	if m.dialect() == sqltext.Postgres {
 		title = "Drop schema " + shown + "? The server refuses if anything is still in it."
@@ -115,7 +117,7 @@ func (m *model) updateSchemaName(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		c.to = name
-		shown := cleanCell(name)
+		shown := sqltext.Printable(name)
 		if c.from == "" {
 			c.title = "Create this schema?"
 			c.doing = "Creating " + shown
@@ -123,7 +125,7 @@ func (m *model) updateSchemaName(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			c.fail = "Could not create " + shown
 			m.confirmSQL = m.dialect().CreateSchemaSQL(name)
 		} else {
-			old := cleanCell(c.from)
+			old := sqltext.Printable(c.from)
 			c.title = "Rename this schema?"
 			c.doing = "Renaming " + old
 			c.done = "Renamed schema " + old + " to " + shown
@@ -142,7 +144,7 @@ func (m *model) updateSchemaName(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // applySchemaChange runs a confirmed change and rereads what the sidebar lists.
 func (m *model) applySchemaChange(c schemaChange, stmt string) tea.Cmd {
-	db, d, open, current := m.db, m.dialect(), m.schema, m.table().name
+	sess, d, open, current := m.db, m.dialect(), m.schema, m.table().Name
 	changedOpen := c.from != "" && c.from == open
 	next := open
 	if changedOpen {
@@ -150,7 +152,7 @@ func (m *model) applySchemaChange(c schemaChange, stmt string) tea.Cmd {
 	}
 	// Dropping a schema takes as long as dropping everything in it.
 	return m.begin(c.doing, 5*time.Minute, func(ctx context.Context) func(*model) tea.Cmd {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
+		if _, err := sess.ExecContext(ctx, stmt); err != nil {
 			text := c.fail + ": " + oneLine(err)
 			if ctx.Err() != nil {
 				text = "Stopped waiting: the server may still finish this statement"
@@ -162,10 +164,10 @@ func (m *model) applySchemaChange(c schemaChange, stmt string) tea.Cmd {
 		}
 		// The session still names the old schema, which no longer exists.
 		var reselect error
-		if c.from != "" && c.to != "" && db.selectedSchema() == c.from {
-			reselect = db.selectSchema(ctx, d, c.to)
+		if c.from != "" && c.to != "" && sess.SelectedSchema() == c.from {
+			reselect = sess.SelectSchema(ctx, d, c.to)
 		}
-		cat, err := loadCatalog(ctx, db, d, next, current)
+		cat, err := db.LoadCatalog(ctx, sess, d, next, current)
 		return func(m *model) tea.Cmd {
 			m.flash, m.failed = c.done, false
 			if err != nil {
@@ -198,7 +200,7 @@ func (m *model) applySchemaChange(c schemaChange, stmt string) tea.Cmd {
 func (m *model) viewSchemaName() string {
 	title := "New schema"
 	if m.change.from != "" {
-		title = "Rename schema " + cleanCell(m.change.from)
+		title = "Rename schema " + sqltext.Printable(m.change.from)
 	}
 	lines := []string{bold.Render(clip(title, max(m.w-10, 20))), "", m.schemaName.View(), ""}
 	if m.formMsg != "" {

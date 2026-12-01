@@ -583,6 +583,12 @@ func labelText(s string) string {
 	if len(s) > longest {
 		s = strings.ToValidUTF8(s[:longest], "")
 	}
+	return Printable(s)
+}
+
+// Printable makes text from a database safe to print on one line. Control
+// characters would break the layout, and escape sequences would reach the terminal.
+func Printable(s string) string {
 	if strings.IndexFunc(s, unicode.IsControl) < 0 {
 		return s
 	}
