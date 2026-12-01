@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"fmt"
 	"os"
 	"slices"
@@ -153,7 +154,7 @@ func TestServers(t *testing.T) {
 			c := connectionFromEnv(t, sc)
 			m := connected(t, c)
 			d := m.dialect()
-			order := d.quote("order")
+			order := d.Quote("order")
 			for _, table := range []string{"cubby_orders", "cubby_users", "cubby_defaults", "cubby_pair", "cubby_nokey", "cubby_notes", order} {
 				mustRun(t, m, "DROP TABLE IF EXISTS "+table)
 			}
@@ -164,7 +165,7 @@ func TestServers(t *testing.T) {
 				fmt.Sprintf(`CREATE TABLE cubby_defaults (id %s PRIMARY KEY, v VARCHAR(10) DEFAULT 'x')`, sc.id),
 				"CREATE TABLE cubby_pair (a INT NOT NULL, b INT NOT NULL, PRIMARY KEY (a, b))",
 				"CREATE TABLE cubby_nokey (v INT)",
-				"CREATE TABLE "+order+" (id INT PRIMARY KEY, "+d.quote("group")+" VARCHAR(20))",
+				"CREATE TABLE "+order+" (id INT PRIMARY KEY, "+d.Quote("group")+" VARCHAR(20))",
 				"INSERT INTO cubby_users (email, name, note) VALUES ('a@x', 'Ann', 'first'), ('b@x', 'Bob', NULL), ('c@x', 'Cy', 'gone')",
 				"INSERT INTO "+order+" VALUES (1, 'old')",
 				"INSERT INTO cubby_orders VALUES (1, 1, 12.50)",
@@ -355,7 +356,7 @@ func TestServers(t *testing.T) {
 
 			t.Run("a duplicated row reaches the server", func(t *testing.T) {
 				binary, binaryValue := "BLOB", "x'ff00'"
-				if d == dPostgres {
+				if d == sqltext.Postgres {
 					binary, binaryValue = "BYTEA", "decode('ff00', 'hex')"
 				}
 				mustRun(t, m,
@@ -384,7 +385,7 @@ func TestServers(t *testing.T) {
 				if m.failed {
 					t.Fatalf("save: %s", m.flash)
 				}
-				if got := scalar(t, m, "SELECT "+d.quote("group")+" FROM "+order); got != "new" {
+				if got := scalar(t, m, "SELECT "+d.Quote("group")+" FROM "+order); got != "new" {
 					t.Fatalf("group = %q", got)
 				}
 				press(m, "/")
@@ -412,7 +413,7 @@ func TestServers(t *testing.T) {
 				}
 				for _, w := range words {
 					lower := strings.ToLower(w[0])
-					if got := d.identText(lower); got == lower {
+					if got := identText(d, lower); got == lower {
 						t.Errorf("%s is reserved on the server, but stays unquoted", w[0])
 					}
 				}
@@ -512,7 +513,7 @@ func TestServers(t *testing.T) {
 				}()
 				time.Sleep(500 * time.Millisecond) // Let the statement reach the server.
 				start := time.Now()
-				aside, err := db.QueryAside(ctx, d.columnsSQL(), m.table().schema, "cubby_orders")
+				aside, err := db.QueryAside(ctx, d.ColumnsSQL(), m.table().schema, "cubby_orders")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -559,7 +560,7 @@ func TestServers(t *testing.T) {
 
 			t.Run("hostile text cannot break the screen", func(t *testing.T) {
 				mustRun(t, m, "UPDATE cubby_users SET note = 'x' WHERE id = 1")
-				if _, err := m.db.ExecContext(context.Background(), "UPDATE cubby_users SET note = "+d.placeholder(1)+" WHERE id = 2", "line one\nline two\t\x1b[31mred"); err != nil {
+				if _, err := m.db.ExecContext(context.Background(), "UPDATE cubby_users SET note = "+d.Placeholder(1)+" WHERE id = 2", "line one\nline two\t\x1b[31mred"); err != nil {
 					t.Fatal(err)
 				}
 				tb := openNamed(t, m, "cubby_users")
@@ -937,7 +938,7 @@ func TestServers(t *testing.T) {
 				}
 				const odd = "cubby we;ird\"`'"
 				for _, name := range []string{"cubby_made", "cubby_renamed", "cubby_nope", odd} {
-					drop := "DROP SCHEMA IF EXISTS " + d.quote(name)
+					drop := "DROP SCHEMA IF EXISTS " + d.Quote(name)
 					if sc.kind == "Postgres" {
 						drop += " CASCADE"
 					}
@@ -1382,31 +1383,6 @@ func TestSwitchingIsRefusedWithPendingEdits(t *testing.T) {
 	}
 }
 
-func TestKeepsState(t *testing.T) {
-	cases := []struct {
-		d    dialect
-		text string
-		want bool
-	}{
-		{dPostgres, "BEGIN", true},
-		{dPostgres, "begin;", true},
-		{dMySQL, "START TRANSACTION", true},
-		{dMySQL, "USE shop", true},
-		{dMySQL, "SELECT 1; SET autocommit = 0", true},
-		{dPostgres, "SET search_path = x", true},
-		{dPostgres, `SELECT E'\''; BEGIN; --'`, true},
-		{dPostgres, "UPDATE t SET a = 1", false},
-		{dPostgres, "SELECT 'BEGIN'", false},
-		{dPostgres, "SELECT 1 -- BEGIN", false},
-		{dPostgres, "COMMIT", false},
-	}
-	for _, c := range cases {
-		if got := c.d.keepsState(c.text); got != c.want {
-			t.Errorf("%d keepsState(%q) = %v", c.d, c.text, got)
-		}
-	}
-}
-
 func TestRemovingConnection(t *testing.T) {
 	m := offline(t, 120, 30)
 	m.conns = append(m.conns, connection{name: "a", kind: "MySQL"}, connection{name: "b", kind: "MySQL"})
@@ -1458,7 +1434,7 @@ func TestSidebarScrollsToCursor(t *testing.T) {
 	m.tables = nil
 	for i := 0; i < 60; i++ {
 		name := fmt.Sprintf("t%02d", i)
-		m.tables = append(m.tables, &dbTable{d: dPostgres, schema: "public", base: name, name: name})
+		m.tables = append(m.tables, &dbTable{d: sqltext.Postgres, schema: "public", base: name, name: name})
 	}
 	m.tables = append(m.tables, users)
 	m.focus = focusSidebar
@@ -1482,62 +1458,6 @@ func TestWideTextKeepsTheGridAligned(t *testing.T) {
 	view := m.View()
 	if w := lipgloss.Width(view); w > 100 {
 		t.Fatalf("width = %d:\n%s", w, view)
-	}
-}
-
-func TestDialectReadOnly(t *testing.T) {
-	cases := []struct {
-		d    dialect
-		text string
-		want bool
-	}{
-		{dPostgres, "SELECT 1", true},
-		{dPostgres, "SHOW server_version", true},
-		{dMySQL, "SHOW TABLES", true},
-		{dMySQL, "DESCRIBE users", true},
-		{dPostgres, "DESCRIBE users", false},
-		{dMySQL, "PRAGMA table_info(users)", false},
-
-		// These write, although they start like a read.
-		{dPostgres, "SELECT * INTO copy FROM users", false},
-		{dMySQL, "SELECT * FROM users INTO OUTFILE '/tmp/x'", false},
-		{dPostgres, "SELECT * FROM users FOR UPDATE", false},
-		{dPostgres, "EXPLAIN ANALYZE DELETE FROM users", false},
-		{dPostgres, "EXPLAIN SELECT 1", true},
-		{dPostgres, "WITH a AS (SELECT 1 x) MERGE INTO t USING a ON 1=0 WHEN NOT MATCHED THEN INSERT VALUES (1);", false},
-
-		// A second statement hidden from a simple reader of strings.
-		{dPostgres, `SELECT E'\''; DROP TABLE users; --'`, false},
-		{dMySQL, `SELECT '\''; DROP TABLE users; -- '`, false},
-		{dPostgres, `SELECT $$'$$; DROP TABLE users; --'`, false},
-		{dPostgres, `SELECT $x$'$x$; DROP TABLE users; --'`, false},
-		{dMySQL, "SELECT 1 # '\n; DROP TABLE users; -- '", false},
-		{dMySQL, "SELECT 1 /*!50000 INTO OUTFILE '/tmp/x' */", false},
-
-		// Quoted text is not code.
-		{dMySQL, "SELECT `into` FROM t", true},
-		{dPostgres, `SELECT "into" FROM t`, true},
-		{dPostgres, "SELECT 'a;b' FROM t", true},
-	}
-	for _, c := range cases {
-		if got := c.d.isReadOnly(c.text); got != c.want {
-			t.Errorf("%d isReadOnly(%q) = %v", c.d, c.text, got)
-		}
-	}
-}
-
-func TestConfirmedStatementsStillShowRows(t *testing.T) {
-	cases := map[string]bool{
-		"SELECT * FROM t WHERE a LIKE 'x\\_%'": true,
-		"SELECT 1; DELETE FROM t":              false,
-		"WITH a AS (SELECT 1) DELETE FROM t":   false,
-		"DELETE FROM t":                        false,
-		"SELECT * FROM t FOR UPDATE":           true,
-	}
-	for text, want := range cases {
-		if got := dPostgres.returnsRows(text); got != want {
-			t.Errorf("returnsRows(%q) = %v", text, got)
-		}
 	}
 }
 

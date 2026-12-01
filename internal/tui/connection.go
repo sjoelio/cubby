@@ -2,17 +2,25 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"cubby/internal/sshtunnel"
 	"database/sql"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/url"
 	"strings"
 	"time"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
-	_ "github.com/jackc/pgx/v5/stdlib"
 )
+
+// By default the MySQL driver logs to stderr, over the TUI. Its errors still reach the
+// caller.
+func init() {
+	mysqldriver.SetLogger(log.New(io.Discard, "", 0))
+}
 
 type connection struct {
 	name, kind, host, port, user, database string
@@ -64,7 +72,7 @@ func mergeParams(defaults url.Values, options string) (url.Values, error) {
 // allows it, without verifying the certificate. Options can make that stricter.
 func connectionDSN(c connection) (driver, dsn string, err error) {
 	addr := net.JoinHostPort(c.host, c.port)
-	if dialectFor(c.kind) == dPostgres {
+	if sqltext.DialectFor(c.kind) == sqltext.Postgres {
 		q, err := mergeParams(url.Values{
 			"sslmode": {"prefer"},
 			// Simple protocol allows several statements in one run.
@@ -134,7 +142,7 @@ func openConnection(c connection) (*session, error) {
 	s.tunnel = tunnel
 	s.databases = browsesDatabases(c)
 	if c.readOnly {
-		s.guard = dialectFor(c.kind).readOnlySQL()
+		s.guard = sqltext.DialectFor(c.kind).ReadOnlySQL()
 	}
 	return s, nil
 }
@@ -143,7 +151,7 @@ func openConnection(c connection) (*session, error) {
 // Postgres connection without a database lands in the one named after the user, and
 // cannot read the others: unlike MySQL schemas, each needs a session of its own.
 func browsesDatabases(c connection) bool {
-	return dialectFor(c.kind) == dPostgres && c.database == ""
+	return sqltext.DialectFor(c.kind) == sqltext.Postgres && c.database == ""
 }
 
 // openDatabase prepares a session on database name, with all else as in c, including

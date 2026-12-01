@@ -125,7 +125,7 @@ func (m *model) viewStatus() string {
 			hints = []string{key("enter", "open")}
 		case m.onSchemaRow():
 			hints = []string{key("enter", "open"), key("n", "new schema")}
-			if m.dialect().canRenameSchema() {
+			if m.dialect().CanRenameSchema() {
 				hints = append(hints, key("e", "rename schema"))
 			}
 			hints = append(hints, key("x", "drop schema"))

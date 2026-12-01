@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"errors"
 	"fmt"
 	"slices"
@@ -162,7 +163,7 @@ func TestInsertUsesTypesAndLeavesOutGeneratedColumns(t *testing.T) {
 }
 
 func TestInsertsSplitAtTheLimit(t *testing.T) {
-	job := &copyJob{d: dPostgres, table: `"t"`, headers: []string{"v"}}
+	job := &copyJob{d: sqltext.Postgres, table: `"t"`, headers: []string{"v"}}
 	for _, v := range []string{"aaaa", "bbbb", "cccc", strings.Repeat("x", 100), "dddd"} {
 		job.rows = append(job.rows, []string{v})
 	}
@@ -188,31 +189,6 @@ func TestInsertsSplitAtTheLimit(t *testing.T) {
 	}
 	if !strings.HasSuffix(text, ");") {
 		t.Fatalf("no closing semicolon:\n%s", text)
-	}
-}
-
-func TestLiteralCannotBreakOutOfAString(t *testing.T) {
-	for _, c := range []struct {
-		d       dialect
-		v, typ  string
-		literal string
-	}{
-		{dMySQL, `a'b`, "varchar", `'a''b'`},
-		// Without the doubled backslash, MySQL would read \' as a quote inside the string.
-		{dMySQL, `\'; DROP TABLE x; -- `, "varchar", `'\\''; DROP TABLE x; -- '`},
-		{dMySQL, "a\x00b", "varchar", `'a\0b'`},
-		{dPostgres, `\'; DROP TABLE x; -- `, "text", `'\''; DROP TABLE x; -- '`},
-		{dMySQL, "1; DROP TABLE x", "int", `'1; DROP TABLE x'`},
-		{dPostgres, "NaN", "real", `'NaN'`},
-		{dPostgres, "1", "", `'1'`},
-		{dMySQL, "abc", "blob", "0x616263"},
-		{dMySQL, "", "blob", "''"},
-		{dMySQL, "0xff", "blob", "0xff"},
-		{dPostgres, "abc", "bytea", `'\x616263'`},
-	} {
-		if got := c.d.literal(c.v, c.typ); got != c.literal {
-			t.Errorf("literal(%q, %q) = %s, want %s", c.v, c.typ, got, c.literal)
-		}
 	}
 }
 
@@ -317,7 +293,7 @@ func TestServersCopiedInsertsRestoreTheRows(t *testing.T) {
 			m := connected(t, connectionFromEnv(t, sc))
 			got := captureClipboard(m)
 			d := m.dialect()
-			group := d.quote("group") // a reserved word
+			group := d.Quote("group") // a reserved word
 			binary, boolean, truth := "VARBINARY(20)", "BOOLEAN", "1"
 			rawHex := "0xFF00"
 			if sc.kind == "Postgres" {
@@ -336,14 +312,14 @@ func TestServersCopiedInsertsRestoreTheRows(t *testing.T) {
 				t.Helper()
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				for _, stmt := range d.splitStatements(text) {
-					if _, err := m.db.ExecContext(ctx, stmt.text, args...); err != nil {
-						t.Fatalf("%s: %v", stmt.text, err)
+				for _, stmt := range d.SplitStatements(text) {
+					if _, err := m.db.ExecContext(ctx, stmt.Text, args...); err != nil {
+						t.Fatalf("%s: %v", stmt.Text, err)
 					}
 				}
 			}
 			awkward := `back\slash \' -- ; "quoted"` + "\nnew line\ttab é"
-			direct(t, "UPDATE cubby_copy SET note = "+d.placeholder(1)+" WHERE id = 2", awkward)
+			direct(t, "UPDATE cubby_copy SET note = "+d.Placeholder(1)+" WHERE id = 2", awkward)
 
 			// Read again, because the write above bypassed the app.
 			tb := openNamed(t, m, "cubby_copy")
@@ -467,8 +443,8 @@ func TestServersCopiedInsertBatches(t *testing.T) {
 				t.Fatalf("flash = %q", low.flash)
 			}
 			exec(low, "DELETE FROM cubby_batch")
-			for _, stmt := range low.dialect().splitStatements(*lowGot) {
-				exec(low, stmt.text)
+			for _, stmt := range low.dialect().SplitStatements(*lowGot) {
+				exec(low, stmt.Text)
 			}
 			if n := count(low); n != "5" {
 				t.Fatalf("%s rows after the paste", n)

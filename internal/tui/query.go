@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"fmt"
 	"slices"
 	"strings"
@@ -86,7 +87,7 @@ func (m *model) toggleClearQuery() {
 func (m *model) submitQuery() tea.Cmd {
 	m.flash, m.failed = "", false
 	text := strings.TrimSpace(m.query.Value())
-	stmts := m.dialect().splitStatements(text)
+	stmts := m.dialect().SplitStatements(text)
 	switch {
 	case len(stmts) == 0:
 		m.flash, m.failed = "Query is empty", true
@@ -101,7 +102,7 @@ func (m *model) submitQuery() tea.Cmd {
 		// The run replaces the results, and the edits with them.
 		m.flash, m.failed = "Save or undo the edited result rows before running another query", true
 		return nil
-	case !slices.ContainsFunc(stmts, func(s statement) bool { return !m.dialect().isReadOnly(s.text) }):
+	case !slices.ContainsFunc(stmts, func(s sqltext.Statement) bool { return !m.dialect().IsReadOnly(s.Text) }):
 		return m.startQuery(text)
 	case m.refuseReadOnly():
 		return nil
@@ -124,7 +125,7 @@ func (m *model) startQuery(text string) tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.running, m.cancelled, m.cancel = true, false, cancel
 	db, d := m.db, m.dialect()
-	stmts := d.splitStatements(text)
+	stmts := d.SplitStatements(text)
 	return func() tea.Msg {
 		return queryDoneMsg{id: id, results: executeScript(ctx, db, d, stmts)}
 	}
@@ -162,7 +163,7 @@ func (m *model) finishQuery(msg queryDoneMsg) tea.Cmd {
 	m.selectResult(m.firstResultToShow(failedAt))
 	m.clamp()
 	// A failed Postgres transaction refuses every read until it ends.
-	if failedAt >= 0 && inTx && m.dialect() == dPostgres {
+	if failedAt >= 0 && inTx && m.dialect() == sqltext.Postgres {
 		return nil
 	}
 	// Reload after any write, even a failed one: a script may have partly applied.
@@ -183,14 +184,14 @@ func (m *model) describeResult(r queryResult) scriptResult {
 	switch {
 	case r.skipped:
 		out.short = "not run"
-	case r.err != nil && m.cancelled && m.dialect() == dMySQL:
+	case r.err != nil && m.cancelled && m.dialect() == sqltext.MySQL:
 		// The driver only closes the connection: MySQL finishes the statement anyway.
 		out.msg, out.short = "Stopped waiting: the server may still finish this statement", "stopped"
 	case r.err != nil && m.cancelled:
 		out.msg, out.short = "Query cancelled", "cancelled"
 	case r.err != nil:
 		out.msg, out.short = oneLine(r.err), "error"
-	case r.wrote && r.headers == nil && m.dialect().isTxControl(r.sql):
+	case r.wrote && r.headers == nil && m.dialect().IsTxControl(r.sql):
 		out.msg, out.short = fmt.Sprintf("OK in %s", took), "OK"
 	case r.wrote && r.headers == nil:
 		out.msg = fmt.Sprintf("OK: %d row(s) affected in %s", r.affected, took)
@@ -275,7 +276,7 @@ func (m *model) viewConfirm() string {
 	// Text the app cannot read reliably needs confirmation too, so the title does not
 	// claim the statement writes.
 	title := "Run this statement?"
-	if n := len(m.dialect().splitStatements(m.confirmSQL)); n > 1 {
+	if n := len(m.dialect().SplitStatements(m.confirmSQL)); n > 1 {
 		title = fmt.Sprintf("Run these %d statements, in order?", n)
 	}
 	if m.change != nil {

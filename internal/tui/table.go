@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cubby/internal/sqltext"
 	"fmt"
 	"slices"
 	"strings"
@@ -36,7 +37,7 @@ type grid struct {
 }
 
 type dbTable struct {
-	d         dialect
+	d         sqltext.Dialect
 	schema    string
 	base      string // the table's name in its schema
 	name      string // what the UI shows: base, or schema.base outside the default schema
@@ -50,7 +51,7 @@ type dbTable struct {
 	undo      [][]row
 	meta      [3]grid      // Structure, Indexes, Constraints
 	notCopied map[int]bool // columns a duplicated row leaves empty: see loadMeta
-	types     []string     // each column's type, as columnsSQL names it
+	types     []string     // each column's type, as ColumnsSQL names it
 	generated map[int]bool // columns the server computes and refuses a value for
 
 	listedColumns []string // read for completion, before the table is opened
@@ -62,7 +63,7 @@ type dbTable struct {
 
 // ident is the table's quoted name for use in SQL.
 func (t *dbTable) ident() string {
-	return t.d.quote(t.schema) + "." + t.d.quote(t.base)
+	return t.d.Quote(t.schema) + "." + t.d.Quote(t.base)
 }
 
 // snapshot records the current rows so the next change can be undone.
@@ -114,7 +115,7 @@ func (t *dbTable) counts() (edits, inserts, deletes int) {
 }
 
 func sqlValue(s string) string {
-	if s == "NULL" || s == "true" || s == "false" || numberRe.MatchString(s) {
+	if s == "NULL" || s == "true" || s == "false" || sqltext.IsNumber(s) {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
@@ -145,15 +146,15 @@ func (t *dbTable) pending() []change {
 			for i, c := range r.cells {
 				if c != "NULL" {
 					cols = append(cols, t.columns[i])
-					quoted = append(quoted, t.d.quote(t.columns[i]))
-					marks = append(marks, t.d.placeholder(len(args)+1))
+					quoted = append(quoted, t.d.Quote(t.columns[i]))
+					marks = append(marks, t.d.Placeholder(len(args)+1))
 					vals = append(vals, sqlValue(c))
 					args = append(args, c)
 				}
 			}
 			if len(cols) == 0 {
 				out = append(out, change{
-					sql:     t.d.insertDefaults(table),
+					sql:     t.d.InsertDefaults(table),
 					preview: fmt.Sprintf("INSERT INTO %s DEFAULT VALUES;", t.name),
 				})
 				continue
@@ -168,7 +169,7 @@ func (t *dbTable) pending() []change {
 		case r.deleted:
 			pk := r.orig[t.pk]
 			out = append(out, change{
-				sql:     fmt.Sprintf("DELETE FROM %s WHERE %s = %s", table, t.d.quote(t.columns[t.pk]), t.d.placeholder(1)),
+				sql:     fmt.Sprintf("DELETE FROM %s WHERE %s = %s", table, t.d.Quote(t.columns[t.pk]), t.d.Placeholder(1)),
 				args:    []any{pk},
 				preview: fmt.Sprintf("DELETE FROM %s WHERE %s = %s;", t.name, t.columns[t.pk], sqlValue(pk)),
 			})
@@ -192,13 +193,13 @@ func (t *dbTable) updateRow(cols []int, values []string, pk string) change {
 	var sets, previews []string
 	var args []any
 	for i, c := range cols {
-		sets = append(sets, t.d.quote(t.columns[c])+" = "+t.d.placeholder(len(args)+1))
+		sets = append(sets, t.d.Quote(t.columns[c])+" = "+t.d.Placeholder(len(args)+1))
 		previews = append(previews, t.columns[c]+" = "+sqlValue(values[i]))
 		args = append(args, sqlArg(values[i]))
 	}
 	return change{
 		sql: fmt.Sprintf("UPDATE %s SET %s WHERE %s = %s", t.ident(),
-			strings.Join(sets, ", "), t.d.quote(t.columns[t.pk]), t.d.placeholder(len(args)+1)),
+			strings.Join(sets, ", "), t.d.Quote(t.columns[t.pk]), t.d.Placeholder(len(args)+1)),
 		args: append(args, pk),
 		preview: fmt.Sprintf("UPDATE %s SET %s WHERE %s = %s;", t.name,
 			strings.Join(previews, ", "), t.columns[t.pk], sqlValue(pk)),

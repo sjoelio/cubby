@@ -268,12 +268,12 @@ func (m *model) landOnRow(i int, k foreignKey, values []string, from jumpPos) te
 func readMatching(ctx context.Context, db *session, t *dbTable, cols []int, values []string) ([]string, error) {
 	selectCols := make([]string, len(t.columns))
 	for i, c := range t.columns {
-		selectCols[i] = t.d.quote(c)
+		selectCols[i] = t.d.Quote(c)
 	}
 	conds := make([]string, len(cols))
 	args := make([]any, len(cols))
 	for j, c := range cols {
-		conds[j] = t.d.quote(t.columns[c]) + " = " + t.d.placeholder(j+1)
+		conds[j] = t.d.Quote(t.columns[c]) + " = " + t.d.Placeholder(j+1)
 		args[j] = values[j]
 	}
 	query := fmt.Sprintf("SELECT %s FROM %s WHERE %s LIMIT 1", strings.Join(selectCols, ", "), t.ident(), strings.Join(conds, " AND "))

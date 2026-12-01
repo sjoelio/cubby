@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
@@ -19,13 +20,16 @@ type cannedConnector struct {
 }
 
 func (c cannedConnector) Connect(context.Context) (driver.Conn, error) { return cannedConn{c}, nil }
-func (c cannedConnector) Driver() driver.Driver                        { return nil }
+
+func (c cannedConnector) Driver() driver.Driver { return nil }
 
 type cannedConn struct{ c cannedConnector }
 
 func (cn cannedConn) Prepare(string) (driver.Stmt, error) { return nil, fmt.Errorf("not supported") }
-func (cn cannedConn) Close() error                        { return nil }
-func (cn cannedConn) Begin() (driver.Tx, error)           { return nil, fmt.Errorf("not supported") }
+
+func (cn cannedConn) Close() error { return nil }
+
+func (cn cannedConn) Begin() (driver.Tx, error) { return nil, fmt.Errorf("not supported") }
 
 func (cn cannedConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	*cn.c.asked = append(*cn.c.asked, query)
@@ -72,14 +76,6 @@ func cannedSession(t *testing.T, answers map[string][][]string) (*session, *[]st
 	return s, asked
 }
 
-func TestListDatabasesSQL(t *testing.T) {
-	for _, want := range []string{"FROM pg_database", "datallowconn", "NOT datistemplate", "ORDER BY 1"} {
-		if !strings.Contains(listDatabasesSQL, want) {
-			t.Errorf("listDatabasesSQL lacks %q: %s", want, listDatabasesSQL)
-		}
-	}
-}
-
 func TestOnlyPostgresWithoutADatabaseBrowsesDatabases(t *testing.T) {
 	cases := []struct {
 		c    connection
@@ -119,7 +115,7 @@ func TestOpenDatabaseChangesOnlyTheDatabase(t *testing.T) {
 	if s.tunnel == nil || s.tunnel.Dest != "jump" {
 		t.Fatalf("tunnel = %+v", s.tunnel)
 	}
-	if s.guard != dPostgres.readOnlySQL() {
+	if s.guard != sqltext.Postgres.ReadOnlySQL() {
 		t.Fatalf("guard = %q", s.guard)
 	}
 	named := c
@@ -144,8 +140,8 @@ func TestOpenDatabaseChangesOnlyTheDatabase(t *testing.T) {
 
 func TestCatalogWithoutAPostgresDatabaseListsDatabases(t *testing.T) {
 	answers := map[string][][]string{
-		listDatabasesSQL: {{"platform"}, {"postgres"}, {"survey"}},
-		dPostgres.listTablesSQL(): {
+		sqltext.ListDatabasesSQL: {{"platform"}, {"postgres"}, {"survey"}},
+		sqltext.Postgres.ListTablesSQL(): {
 			{"public", "answers", "1"},
 			{"public", "questions", "1"},
 			{"audit", "log", "0"},
@@ -155,7 +151,7 @@ func TestCatalogWithoutAPostgresDatabaseListsDatabases(t *testing.T) {
 	// Without a database open, only the databases are listed.
 	base, asked := cannedSession(t, answers)
 	base.databases = true
-	cat, err := loadCatalog(context.Background(), base, dPostgres, "survey", "")
+	cat, err := loadCatalog(context.Background(), base, sqltext.Postgres, "survey", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +161,7 @@ func TestCatalogWithoutAPostgresDatabaseListsDatabases(t *testing.T) {
 	if got := fmt.Sprint(cat.schemas); got != "[platform postgres survey]" {
 		t.Fatalf("databases = %s", got)
 	}
-	if got := fmt.Sprint(*asked); got != fmt.Sprint([]string{listDatabasesSQL}) {
+	if got := fmt.Sprint(*asked); got != fmt.Sprint([]string{sqltext.ListDatabasesSQL}) {
 		t.Fatalf("asked %v", *asked)
 	}
 
@@ -173,7 +169,7 @@ func TestCatalogWithoutAPostgresDatabaseListsDatabases(t *testing.T) {
 	// qualified, and the first is read.
 	db, _ := cannedSession(t, answers)
 	db.databases, db.database = true, "survey"
-	cat, err = loadCatalog(context.Background(), db, dPostgres, "survey", "")
+	cat, err = loadCatalog(context.Background(), db, sqltext.Postgres, "survey", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +188,7 @@ func TestCatalogWithoutAPostgresDatabaseListsDatabases(t *testing.T) {
 	}
 
 	// A database other than the session's lists no tables.
-	cat, err = loadCatalog(context.Background(), db, dPostgres, "platform", "")
+	cat, err = loadCatalog(context.Background(), db, sqltext.Postgres, "platform", "")
 	if err != nil || cat.schema != "" || len(cat.tables) != 0 {
 		t.Fatalf("catalog = %+v, %v", cat, err)
 	}
@@ -209,17 +205,17 @@ func TestCatalogWithANamedPostgresDatabaseIsUnchanged(t *testing.T) {
 		t.Fatal("a named database browses databases")
 	}
 	db, asked := cannedSession(t, map[string][][]string{
-		dPostgres.defaultSchemaSQL(): {{"public"}},
-		dPostgres.listTablesSQL():    {{"public", "orders", "1"}},
+		sqltext.Postgres.DefaultSchemaSQL(): {{"public"}},
+		sqltext.Postgres.ListTablesSQL():    {{"public", "orders", "1"}},
 	})
-	cat, err := loadCatalog(context.Background(), db, dPostgres, "", "")
+	cat, err := loadCatalog(context.Background(), db, sqltext.Postgres, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cat.browsing || cat.databases || len(cat.tables) != 1 || cat.tables[0].name != "orders" {
 		t.Fatalf("catalog = %+v", cat)
 	}
-	if slices.Contains(*asked, listDatabasesSQL) {
+	if slices.Contains(*asked, sqltext.ListDatabasesSQL) {
 		t.Fatalf("asked for databases: %v", *asked)
 	}
 }

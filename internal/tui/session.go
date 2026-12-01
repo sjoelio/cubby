@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"cubby/internal/sshtunnel"
 	"database/sql"
 	"database/sql/driver"
@@ -106,8 +107,8 @@ func (s *session) live(ctx context.Context) (*sql.Conn, error) {
 
 // selectSchema makes schema the default for the session's statements, including on
 // a connection that replaces this one. MySQL cannot undo this, except on a new session.
-func (s *session) selectSchema(ctx context.Context, d dialect, schema string) error {
-	stmt := d.useSchemaSQL(schema)
+func (s *session) selectSchema(ctx context.Context, d sqltext.Dialect, schema string) error {
+	stmt := d.UseSchemaSQL(schema)
 	if _, err := s.ExecContext(ctx, stmt); err != nil {
 		return err
 	}
@@ -144,10 +145,10 @@ func (s *session) markStateful() {
 }
 
 // noteTx records what a statement that succeeded did to the session's transaction.
-func (s *session) noteTx(d dialect, text string) {
+func (s *session) noteTx(d sqltext.Dialect, text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.inTx = d.txOpenAfter(text, s.inTx)
+	s.inTx = d.TxOpenAfter(text, s.inTx)
 }
 
 func (s *session) inTransaction() bool {

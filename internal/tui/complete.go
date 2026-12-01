@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"fmt"
 	"regexp"
 	"slices"
@@ -48,7 +49,7 @@ type foreignKey struct {
 	refColumns          []string
 }
 
-// foreignKeysFrom groups the rows of foreignKeysSQL into keys.
+// foreignKeysFrom groups the rows of ForeignKeysSQL into keys.
 func foreignKeysFrom(data [][]string) []foreignKey {
 	var keys []foreignKey
 	var last [3]string
@@ -67,28 +68,28 @@ func foreignKeysFrom(data [][]string) []foreignKey {
 var plainIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // identText is the text to insert for a name, quoted when SQL needs it.
-func (d dialect) identText(name string) string {
-	if !plainIdentRe.MatchString(name) || (d == dPostgres && name != strings.ToLower(name)) || d.reserved()[strings.ToUpper(name)] {
-		return d.quote(name)
+func identText(d sqltext.Dialect, name string) string {
+	if !plainIdentRe.MatchString(name) || (d == sqltext.Postgres && name != strings.ToLower(name)) || d.Reserved()[strings.ToUpper(name)] {
+		return d.Quote(name)
 	}
 	return name
 }
 
 // nameText is the text to insert for one part of a name. Once a quote is open, the
 // name stays quoted.
-func (d dialect) nameText(name string, quoted bool) string {
+func nameText(d sqltext.Dialect, name string, quoted bool) string {
 	if quoted {
-		return d.quote(name)
+		return d.Quote(name)
 	}
-	return d.identText(name)
+	return identText(d, name)
 }
 
 // completionText is the text to insert for a table.
 func (t *dbTable) completionText(quoted bool) string {
 	if t.qualified {
-		return t.d.nameText(t.schema, quoted) + "." + t.d.nameText(t.base, quoted)
+		return nameText(t.d, t.schema, quoted) + "." + nameText(t.d, t.base, quoted)
 	}
-	return t.d.nameText(t.base, quoted)
+	return nameText(t.d, t.base, quoted)
 }
 
 // knownColumns returns the columns of a table, opened or not.
@@ -127,7 +128,7 @@ func matchName(word, name string) int {
 		return matchNone
 	}
 	for i := at; ; {
-		if r, _ := utf8.DecodeLastRuneInString(name[:i]); !isWordRune(r) || r == '_' {
+		if r, _ := utf8.DecodeLastRuneInString(name[:i]); !sqltext.IsWordRune(r) || r == '_' {
 			return matchPart
 		}
 		next := strings.Index(name[i+1:], word)
@@ -165,45 +166,45 @@ type spot struct {
 	tables     bool     // a table name goes here, so no other keyword fits
 	noWords    bool     // no keyword fits, even when typed
 	columns    bool     // the columns of refs fit here
-	refs       []tableRef
-	joinSlot   bool       // the table of a join goes here
-	fullJoin   bool       // a whole join, with its condition, fits here
-	joinFrom   []tableRef // the tables before the cursor, which a join can link to
-	scopeRefs  []tableRef // every table of the cursor's own query
-	joined     *tableRef  // the table of a join that still lacks its condition, last in joinFrom
-	joinedAs   bool       // AS follows that table, so only its alias goes here
+	refs       []sqltext.TableRef
+	joinSlot   bool               // the table of a join goes here
+	fullJoin   bool               // a whole join, with its condition, fits here
+	joinFrom   []sqltext.TableRef // the tables before the cursor, which a join can link to
+	scopeRefs  []sqltext.TableRef // every table of the cursor's own query
+	joined     *sqltext.TableRef  // the table of a join that still lacks its condition, last in joinFrom
+	joinedAs   bool               // AS follows that table, so only its alias goes here
 }
 
 // spotAt works out what fits at the cursor from the tokens around it.
-func (s *scan) spotAt() spot {
-	top := len(s.chain) - 1
-	scope := s.chain[top]
-	before := s.inScope(scope, true)
+func spotAt(s *sqltext.Scan) spot {
+	top := len(s.Chain) - 1
+	scope := s.Chain[top]
+	before := s.InScope(scope, true)
 
 	var out spot
 	for i := top; i >= 0; i-- {
-		found, _ := s.walk(s.inScope(s.chain[i], false), s.chain[i])
+		found, _ := s.Walk(s.InScope(s.Chain[i], false), s.Chain[i])
 		out.refs = append(out.refs, found...)
 		if i == top {
 			out.scopeRefs = found
 		}
 	}
-	if ref, ok := s.colList[scope]; ok {
-		out.refs, out.columns, out.noWords = []tableRef{ref}, true, true
+	if ref, ok := s.ColList[scope]; ok {
+		out.refs, out.columns, out.noWords = []sqltext.TableRef{ref}, true, true
 		return out
 	}
 
 	var prev string
 	if len(before) > 0 {
-		prev = before[len(before)-1].keyword()
+		prev = before[len(before)-1].Keyword()
 	}
-	joinFrom, end := s.walk(before, scope)
-	out.joinFrom, out.fullJoin = joinFrom, s.fullJoinFits(before)
-	if end == listAfterName || end == listNeedAlias {
-		out.joined, out.joinedAs = s.joinedTable(before, joinFrom), end == listNeedAlias
+	joinFrom, end := s.Walk(before, scope)
+	out.joinFrom, out.fullJoin = joinFrom, s.FullJoinFits(before)
+	if end == sqltext.ListAfterName || end == sqltext.ListNeedAlias {
+		out.joined, out.joinedAs = s.JoinedTable(before, joinFrom), end == sqltext.ListNeedAlias
 	}
 	switch end {
-	case listNeedName:
+	case sqltext.ListNeedName:
 		switch prev {
 		case "IF":
 			out.words, out.wordsAlone, out.noWords = nextWords["IF"], true, false
@@ -214,15 +215,15 @@ func (s *scan) spotAt() spot {
 			out.joinSlot = prev == "JOIN" || prev == "STRAIGHT_JOIN"
 		}
 		return out
-	case listNeedAlias:
+	case sqltext.ListNeedAlias:
 		out.noWords = true
 		return out
-	case listAfterName:
-		out.words, out.wordsAlone = s.wordsAfterTable(), true
+	case sqltext.ListAfterName:
+		out.words, out.wordsAlone = wordsAfterTable(s), true
 		return out
 	}
 
-	if s.first == "ALTER" && len(before) > 1 {
+	if s.First == "ALTER" && len(before) > 1 {
 		if prev == "COLUMN" {
 			out.columns = true
 			return out
@@ -242,7 +243,7 @@ func (s *scan) spotAt() spot {
 			out.words = startWords
 			return out
 		}
-		switch s.scopes[scope].opener.keyword() {
+		switch s.Scopes[scope].Opener.Keyword() {
 		case "FROM", "JOIN", "EXISTS", "AS":
 			out.words, out.wordsAlone = []string{"SELECT"}, true
 			return out
@@ -252,22 +253,22 @@ func (s *scan) spotAt() spot {
 		}
 	}
 
-	clause := s.clauseAt(top)
+	clause := s.ClauseAt(top)
 	if clause == "" {
-		if s.first == "CREATE" || s.first == "ALTER" {
-			out.words = slices.Concat(s.d.words().types, ddlBodyWords)
+		if s.First == "CREATE" || s.First == "ALTER" {
+			out.words = slices.Concat(wordsOf(s.Dialect).types, ddlBodyWords)
 		}
 		return out
 	}
-	if followsValue(before, s.d) {
+	if sqltext.FollowsValue(before, s.Dialect) {
 		out.words = clauseNext[clause]
 		out.wordsAlone = clause != "SET" || len(out.refs) > 0 // Else a session setting.
-		if s.inCase(before) {
+		if inCase(s, before) {
 			out.words = slices.Concat(caseNext, out.words)
 		}
 		return out
 	}
-	functions := s.d.words().functions
+	functions := wordsOf(s.Dialect).functions
 	switch clause {
 	case "SELECT":
 		out.columns = true
@@ -286,25 +287,25 @@ func (s *scan) spotAt() spot {
 	return out
 }
 
-func (s *scan) wordsAfterTable() []string {
-	switch s.lastIntro {
+func wordsAfterTable(s *sqltext.Scan) []string {
+	switch s.LastIntro {
 	case "JOIN", "STRAIGHT_JOIN":
 		return afterJoinWords
 	case "INTO":
 		return afterIntoWords
 	case "UPDATE":
-		if s.d == dMySQL { // Only MySQL joins right after the table being updated.
+		if s.Dialect == sqltext.MySQL { // Only MySQL joins right after the table being updated.
 			return slices.Concat([]string{"SET", "AS"}, joinWords)
 		}
 		return []string{"SET", "AS"}
 	case "TABLE", "TRUNCATE":
-		if s.first == "ALTER" {
+		if s.First == "ALTER" {
 			return afterAlterWords
 		}
 		return afterDropWords
 	case "FROM":
 		// DELETE FROM names one table: its joins have to wait for USING.
-		if len(s.chain) == 1 && s.first == "DELETE" && len(s.toks) > 1 && s.toks[1].keyword() == "FROM" {
+		if len(s.Chain) == 1 && s.First == "DELETE" && len(s.Toks) > 1 && s.Toks[1].Keyword() == "FROM" {
 			return afterDeleteWords
 		}
 		return afterFromWords
@@ -313,10 +314,10 @@ func (s *scan) wordsAfterTable() []string {
 }
 
 // inCase reports a CASE that has not ended yet.
-func (s *scan) inCase(toks []token) bool {
+func inCase(s *sqltext.Scan, toks []sqltext.Token) bool {
 	open := 0
 	for _, t := range toks {
-		switch t.keyword() {
+		switch t.Keyword() {
 		case "CASE":
 			open++
 		case "END":
@@ -346,19 +347,19 @@ func findTable(tables []*dbTable, schema, name string) *dbTable {
 
 // qualifierTable resolves what comes before a dot: an alias or a table in the
 // statement, or else a table anywhere.
-func qualifierTable(parts []string, refs []tableRef, tables []*dbTable) *dbTable {
+func qualifierTable(parts []string, refs []sqltext.TableRef, tables []*dbTable) *dbTable {
 	name := parts[len(parts)-1]
 	if len(parts) > 1 {
 		return findTable(tables, parts[len(parts)-2], name)
 	}
 	for _, r := range refs {
-		if strings.EqualFold(r.alias, name) {
-			return findTable(tables, r.schema, r.name)
+		if strings.EqualFold(r.Alias, name) {
+			return findTable(tables, r.Schema, r.Name)
 		}
 	}
 	for _, r := range refs {
-		if strings.EqualFold(r.name, name) {
-			return findTable(tables, r.schema, r.name)
+		if strings.EqualFold(r.Name, name) {
+			return findTable(tables, r.Schema, r.Name)
 		}
 	}
 	return findTable(tables, "", name)
@@ -368,17 +369,17 @@ func qualifierTable(parts []string, refs []tableRef, tables []*dbTable) *dbTable
 // cursor, each with the join's condition: first the tables they point to, then those
 // that point to them. A table already in the query is left out, except that a table
 // can join itself once.
-func (sp spot) joinCandidates(tables []*dbTable, d dialect, history joinHistory, lower string, quoted, lowerWords bool) []candidate {
+func (sp spot) joinCandidates(tables []*dbTable, d sqltext.Dialect, history joinHistory, lower string, quoted, lowerWords bool) []candidate {
 	taken := map[string]bool{} // the names that a new table cannot go by
 	uses := map[*dbTable]int{}
 	for _, r := range sp.scopeRefs {
-		taken[r.goesBy()] = true
-		if t := findTable(tables, r.schema, r.name); t != nil {
+		taken[r.GoesBy()] = true
+		if t := findTable(tables, r.Schema, r.Name); t != nil {
 			uses[t]++
 		}
 	}
 	var cs []candidate
-	add := func(r tableRef, from *dbTable, schema, base string, toColumns, fromColumns []string) {
+	add := func(r sqltext.TableRef, from *dbTable, schema, base string, toColumns, fromColumns []string) {
 		to := findTable(tables, schema, base)
 		if to == nil { // Listed nowhere, as for a key to another MySQL database.
 			to = &dbTable{d: d, schema: schema, base: base, qualified: true}
@@ -390,13 +391,13 @@ func (sp spot) joinCandidates(tables []*dbTable, d dialect, history joinHistory,
 		if rank == matchNone {
 			return
 		}
-		text, toName := to.completionText(quoted), d.identText(to.base)
+		text, toName := to.completionText(quoted), identText(d, to.base)
 		if taken[strings.ToLower(to.base)] {
 			alias := to.base + "2"
 			for n := 3; taken[strings.ToLower(alias)]; n++ {
 				alias = fmt.Sprintf("%s%d", to.base, n)
 			}
-			toName = d.identText(alias)
+			toName = identText(d, alias)
 			text += " " + toName
 		}
 		text += " " + onCondition(d, lowerWords, toName, r, from, toColumns, fromColumns)
@@ -410,9 +411,9 @@ func (sp spot) joinCandidates(tables []*dbTable, d dialect, history joinHistory,
 // conditionCandidates offers the condition of a join whose table is written but not
 // yet linked. The word being typed can be the table's alias, which comes first, or
 // the start of ON. The alias stays as typed: quoting it could change its meaning.
-func (sp spot) conditionCandidates(tables []*dbTable, d dialect, history joinHistory, word string, quoted, lowerWords bool) []candidate {
+func (sp spot) conditionCandidates(tables []*dbTable, d sqltext.Dialect, history joinHistory, word string, quoted, lowerWords bool) []candidate {
 	joined := *sp.joined
-	to := findTable(tables, joined.schema, joined.name)
+	to := findTable(tables, joined.Schema, joined.Name)
 	if to == nil {
 		return nil
 	}
@@ -423,25 +424,25 @@ func (sp spot) conditionCandidates(tables []*dbTable, d dialect, history joinHis
 			seen = true
 			continue
 		}
-		taken[r.goesBy()] = true
+		taken[r.GoesBy()] = true
 	}
 	lower := strings.ToLower(word)
-	typesAlias := word != "" && joined.alias == "" && !taken[lower] && (quoted || !d.isKeyword(strings.ToUpper(word)))
+	typesAlias := word != "" && joined.Alias == "" && !taken[lower] && (quoted || !d.IsKeyword(strings.ToUpper(word)))
 	alias := word
 	if quoted {
-		alias = d.quote(word)
+		alias = d.Quote(word)
 	}
-	name := joined.aliasSQL
+	name := joined.AliasSQL
 	if name == "" {
-		name = d.identText(to.base)
+		name = identText(d, to.base)
 	}
-	typesOn := !quoted && !sp.joinedAs && strings.HasPrefix("on", lower) && !taken[joined.goesBy()]
+	typesOn := !quoted && !sp.joinedAs && strings.HasPrefix("on", lower) && !taken[joined.GoesBy()]
 	onLower := lowerWords
 	if word != "" {
 		onLower = word == lower
 	}
 	var aliased, plain []candidate
-	eachLink(sp.joinFrom[:len(sp.joinFrom)-1], tables, func(r tableRef, from *dbTable, schema, base string, toColumns, fromColumns []string) {
+	eachLink(sp.joinFrom[:len(sp.joinFrom)-1], tables, func(r sqltext.TableRef, from *dbTable, schema, base string, toColumns, fromColumns []string) {
 		if findTable(tables, schema, base) != to {
 			return
 		}
@@ -458,21 +459,13 @@ func (sp spot) conditionCandidates(tables []*dbTable, d dialect, history joinHis
 	return append(history.sorted(aliased), history.sorted(plain)...)
 }
 
-// goesBy is the lower-case name that the rest of the query knows a table by.
-func (r tableRef) goesBy() string {
-	if r.alias != "" {
-		return strings.ToLower(r.alias)
-	}
-	return strings.ToLower(r.name)
-}
-
 // eachLink calls visit for each foreign key of the tables in refs, with the other
 // table's name and the columns on either side: first the keys those tables hold, then
 // the keys that point to them.
-func eachLink(refs []tableRef, tables []*dbTable, visit func(r tableRef, from *dbTable, schema, base string, toColumns, fromColumns []string)) {
+func eachLink(refs []sqltext.TableRef, tables []*dbTable, visit func(r sqltext.TableRef, from *dbTable, schema, base string, toColumns, fromColumns []string)) {
 	for _, pointing := range []bool{true, false} {
 		for _, r := range refs {
-			from := findTable(tables, r.schema, r.name)
+			from := findTable(tables, r.Schema, r.Name)
 			if from == nil {
 				continue
 			}
@@ -489,44 +482,44 @@ func eachLink(refs []tableRef, tables []*dbTable, visit func(r tableRef, from *d
 }
 
 // onCondition writes ON and the condition that links a table going by toName to r.
-func onCondition(d dialect, lowerWords bool, toName string, r tableRef, from *dbTable, toColumns, fromColumns []string) string {
+func onCondition(d sqltext.Dialect, lowerWords bool, toName string, r sqltext.TableRef, from *dbTable, toColumns, fromColumns []string) string {
 	on, and := "ON", "AND"
 	if lowerWords {
 		on, and = "on", "and"
 	}
-	fromName := r.aliasSQL
+	fromName := r.AliasSQL
 	if fromName == "" {
-		fromName = d.identText(from.base)
+		fromName = identText(d, from.base)
 	}
 	pairs := make([]string, len(toColumns))
 	for i := range toColumns {
-		pairs[i] = toName + "." + d.identText(toColumns[i]) + " = " + fromName + "." + d.identText(fromColumns[i])
+		pairs[i] = toName + "." + identText(d, toColumns[i]) + " = " + fromName + "." + identText(d, fromColumns[i])
 	}
 	return on + " " + strings.Join(pairs, " "+and+" ")
 }
 
 // completions returns what could replace the word being typed. before and after
 // are the query text on each side of the cursor.
-func completions(before, after string, tables []*dbTable, d dialect) completionSet {
+func completions(before, after string, tables []*dbTable, d sqltext.Dialect) completionSet {
 	return completionsWith(before, after, tables, d, nil)
 }
 
 // completionsWith is completions with the joins accepted before, which come first.
-func completionsWith(before, after string, tables []*dbTable, d dialect, history joinHistory) completionSet {
+func completionsWith(before, after string, tables []*dbTable, d sqltext.Dialect, history joinHistory) completionSet {
 	var out completionSet
-	toks, end, openAt := d.lex(before)
+	toks, end, openAt := d.Lex(before)
 	var word string // the typed part of the name, without its quote
 	quoted := false
 	switch end {
-	case endString, endComment:
+	case sqltext.EndString, sqltext.EndComment:
 		return out
-	case endIdent:
+	case sqltext.EndIdent:
 		out.prefix = before[openAt:]
 		if strings.Contains(out.prefix, "\n") {
 			return completionSet{}
 		}
 		quoted = true
-		q := string(d.identQuote())
+		q := string(d.IdentQuote())
 		word = strings.ReplaceAll(out.prefix[1:], q+q, q)
 		// A closing quote on this line belongs to the name being replaced.
 		line, _, _ := strings.Cut(after, "\n")
@@ -534,9 +527,9 @@ func completionsWith(before, after string, tables []*dbTable, d dialect, history
 			out.tail = after[:i+1]
 		}
 	default:
-		out.prefix = before[len(strings.TrimRightFunc(before, isWordRune)):]
+		out.prefix = before[len(strings.TrimRightFunc(before, sqltext.IsWordRune)):]
 		word = out.prefix
-		out.tail = after[:len(after)-len(strings.TrimLeftFunc(after, isWordRune))]
+		out.tail = after[:len(after)-len(strings.TrimLeftFunc(after, sqltext.IsWordRune))]
 		if out.prefix == "" {
 			if out.tail != "" {
 				return completionSet{} // Before a word: nothing was typed to complete.
@@ -553,26 +546,26 @@ func completionsWith(before, after string, tables []*dbTable, d dialect, history
 
 	// Names ending in a dot qualify the word being typed.
 	var qualifier []string
-	for len(toks) >= 2 && toks[len(toks)-1].isPunct(".") && toks[len(toks)-2].isName(d) {
-		qualifier = append([]string{toks[len(toks)-2].text}, qualifier...)
+	for len(toks) >= 2 && toks[len(toks)-1].IsPunct(".") && toks[len(toks)-2].IsName(d) {
+		qualifier = append([]string{toks[len(toks)-2].Text}, qualifier...)
 		toks = toks[:len(toks)-2]
 	}
 
 	lastKeywordLower := false
 	for i := len(toks) - 1; i >= 0; i-- {
-		if toks[i].kind == tokWord && d.words().has[toks[i].keyword()] {
-			lastKeywordLower = toks[i].text == strings.ToLower(toks[i].text)
+		if toks[i].Kind == sqltext.TokWord && wordsOf(d).has[toks[i].Keyword()] {
+			lastKeywordLower = toks[i].Text == strings.ToLower(toks[i].Text)
 			break
 		}
 	}
 
-	afterToks, _, _ := d.lex(rest)
-	sp := newScan(slices.Concat(toks, afterToks), len(toks), d).spotAt()
+	afterToks, _, _ := d.Lex(rest)
+	sp := spotAt(sqltext.NewScan(slices.Concat(toks, afterToks), len(toks), d))
 
 	// The columns of every table in the statement are read before they are asked for.
 	var resolved []*dbTable
 	for _, r := range sp.refs {
-		if t := findTable(tables, r.schema, r.name); t != nil && !slices.Contains(resolved, t) {
+		if t := findTable(tables, r.Schema, r.Name); t != nil && !slices.Contains(resolved, t) {
 			resolved = append(resolved, t)
 		}
 	}
@@ -597,7 +590,7 @@ func completionsWith(before, after string, tables []*dbTable, d dialect, history
 		for _, t := range ts {
 			for _, c := range t.knownColumns() {
 				if rank := matchName(lower, c); rank != matchNone {
-					cs = append(cs, candidate{suggestion{text: d.nameText(c, quoted), kind: kindColumn}, rank})
+					cs = append(cs, candidate{suggestion{text: nameText(d, c, quoted), kind: kindColumn}, rank})
 				}
 			}
 		}
@@ -619,7 +612,7 @@ func completionsWith(before, after string, tables []*dbTable, d dialect, history
 				continue
 			}
 			if rank := matchName(lower, t.base); rank != matchNone {
-				cs = append(cs, candidate{suggestion{text: d.nameText(t.base, quoted), kind: kindTable}, rank})
+				cs = append(cs, candidate{suggestion{text: nameText(d, t.base, quoted), kind: kindTable}, rank})
 			}
 		}
 		return cs
@@ -655,13 +648,13 @@ func completionsWith(before, after string, tables []*dbTable, d dialect, history
 		case sp.joinSlot:
 			joins = sp.joinCandidates(tables, d, history, lower, quoted, lastKeywordLower)
 		case !quoted && out.tail == "" && (upper == "JOIN" || upper == "STRAIGHT_JOIN") &&
-			d.words().has[upper] && slices.Contains(sp.words, upper):
+			wordsOf(d).has[upper] && slices.Contains(sp.words, upper):
 			// The keyword is written but the cursor is still on it: it stays as typed.
 			joins = sp.joinCandidates(tables, d, history, "", false, word == lower)
 			for i := range joins {
 				joins[i].text = word + " " + joins[i].text
 			}
-		case sp.joined != nil && (out.tail == "" || (quoted && out.tail == string(d.identQuote()))):
+		case sp.joined != nil && (out.tail == "" || (quoted && out.tail == string(d.IdentQuote()))):
 			joins = sp.conditionCandidates(tables, d, history, word, quoted, lastKeywordLower)
 		}
 		if !sp.tables && word != "" {
@@ -669,12 +662,12 @@ func completionsWith(before, after string, tables []*dbTable, d dialect, history
 		}
 		if !quoted && !sp.noWords && (word != "" || sp.wordsAlone) {
 			for _, w := range sp.words {
-				if kind := d.words().kindOf(w); kind != "" && wordFits(w, lower) {
+				if kind := wordsOf(d).kindOf(w); kind != "" && wordFits(w, lower) {
 					fitting = append(fitting, suggestion{text: wordCase(w), kind: kind})
 				}
 			}
 			if word != "" && !sp.tables {
-				for _, it := range d.words().all {
+				for _, it := range wordsOf(d).all {
 					if strings.HasPrefix(strings.ToLower(it.text), lower) {
 						others = append(others, suggestion{text: wordCase(it.text), kind: it.kind})
 					}
@@ -815,7 +808,7 @@ func (m *model) fetchColumns() tea.Cmd {
 	targets := make([]target, len(need))
 	for i, t := range need {
 		t.columnsAsked = true
-		targets[i] = target{t, t.d.columnsSQL(), t.schema, t.base}
+		targets[i] = target{t, t.d.ColumnsSQL(), t.schema, t.base}
 	}
 	db, parent := m.db, m.asideCtx
 	return m.spawn(func() tea.Msg {
@@ -875,7 +868,7 @@ func (m *model) fetchForeignKeys() tea.Cmd {
 	targets := make([]target, len(need))
 	for i, t := range need {
 		t.keysAsked = true
-		targets[i] = target{t, t.d.foreignKeysSQL(), t.schema, t.base}
+		targets[i] = target{t, t.d.ForeignKeysSQL(), t.schema, t.base}
 	}
 	db, parent := m.db, m.asideCtx
 	return m.spawn(func() tea.Msg {

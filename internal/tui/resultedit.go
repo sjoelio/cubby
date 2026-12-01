@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"fmt"
 	"slices"
 	"strings"
@@ -51,15 +52,15 @@ func (m *model) viewSave() string {
 
 // selectItem is one entry of a select list.
 type selectItem struct {
-	star   bool    // * or a qualified *
-	quals  []token // what comes before the column or the *, such as a table or alias
-	column *token  // a column shown as it is stored, or nil for anything the query computes
+	star   bool            // * or a qualified *
+	quals  []sqltext.Token // what comes before the column or the *, such as a table or alias
+	column *sqltext.Token  // a column shown as it is stored, or nil for anything the query computes
 }
 
 // tableSelect is a SELECT that reads one table.
 type tableSelect struct {
-	schema, table *token // schema is nil when the statement does not name one
-	alias         *token
+	schema, table *sqltext.Token // schema is nil when the statement does not name one
+	alias         *sqltext.Token
 	items         []selectItem
 }
 
@@ -69,43 +70,43 @@ var selectTailWords = []string{"WHERE", "ORDER", "LIMIT", "OFFSET", "FETCH"}
 // selectRefusedWords make the rows of a SELECT something other than rows of its table.
 var selectRefusedWords = []string{"JOIN", "GROUP", "HAVING", "UNION", "INTERSECT", "EXCEPT", "WINDOW", "INTO", "FOR", "LOCK"}
 
-// tableSelect reads text as a tableSelect, if it is one.
-func (d dialect) tableSelect(text string) (tableSelect, bool) {
+// parseTableSelect reads text as a tableSelect, if it is one.
+func parseTableSelect(d sqltext.Dialect, text string) (tableSelect, bool) {
 	var sel tableSelect
-	toks, end, _ := d.lex(text)
-	if end != endPlain {
+	toks, end, _ := d.Lex(text)
+	if end != sqltext.EndPlain {
 		return sel, false
 	}
 	// Only the outermost tokens matter: what sits in parentheses stays inside its item
 	// or condition.
-	top := newScan(toks, len(toks), d).inScope(0, false)
-	if len(top) == 0 || top[0].keyword() != "SELECT" {
+	top := sqltext.NewScan(toks, len(toks), d).InScope(0, false)
+	if len(top) == 0 || top[0].Keyword() != "SELECT" {
 		return sel, false
 	}
-	from := slices.IndexFunc(top, func(t token) bool { return t.keyword() == "FROM" })
+	from := slices.IndexFunc(top, func(t sqltext.Token) bool { return t.Keyword() == "FROM" })
 	if from < 0 {
 		return sel, false
 	}
 	list := top[1:from]
-	if len(list) > 0 && list[0].keyword() == "ALL" {
+	if len(list) > 0 && list[0].Keyword() == "ALL" {
 		list = list[1:]
 	}
-	if len(list) == 0 || slices.Contains([]string{"DISTINCT", "DISTINCTROW"}, list[0].keyword()) {
+	if len(list) == 0 || slices.Contains([]string{"DISTINCT", "DISTINCTROW"}, list[0].Keyword()) {
 		return sel, false
 	}
 	for part := range splitTokens(list, ",") {
-		sel.items = append(sel.items, d.selectItem(part))
+		sel.items = append(sel.items, parseSelectItem(d, part))
 	}
 
 	i := from + 1
-	if i < len(top) && top[i].keyword() == "ONLY" && d == dPostgres {
+	if i < len(top) && top[i].Keyword() == "ONLY" && d == sqltext.Postgres {
 		i++
 	}
-	var names []*token
-	for i < len(top) && top[i].isName(d) {
+	var names []*sqltext.Token
+	for i < len(top) && top[i].IsName(d) {
 		names = append(names, &top[i])
 		i++
-		if i+1 < len(top) && top[i].isPunct(".") && top[i+1].isName(d) {
+		if i+1 < len(top) && top[i].IsPunct(".") && top[i+1].IsName(d) {
 			i++
 			continue
 		}
@@ -119,21 +120,21 @@ func (d dialect) tableSelect(text string) (tableSelect, bool) {
 	default:
 		return sel, false
 	}
-	if i < len(top) && top[i].keyword() == "AS" {
+	if i < len(top) && top[i].Keyword() == "AS" {
 		i++
-		if i == len(top) || !top[i].isName(d) {
+		if i == len(top) || !top[i].IsName(d) {
 			return sel, false
 		}
 	}
-	if i < len(top) && top[i].isName(d) {
+	if i < len(top) && top[i].IsName(d) {
 		sel.alias = &top[i]
 		i++
 	}
-	if i < len(top) && !slices.Contains(selectTailWords, top[i].keyword()) {
+	if i < len(top) && !slices.Contains(selectTailWords, top[i].Keyword()) {
 		return sel, false
 	}
 	for _, t := range top[i:] {
-		if slices.Contains(selectRefusedWords, t.keyword()) {
+		if slices.Contains(selectRefusedWords, t.Keyword()) {
 			return sel, false
 		}
 	}
@@ -141,11 +142,11 @@ func (d dialect) tableSelect(text string) (tableSelect, bool) {
 }
 
 // splitTokens yields the runs of toks between the punctuation sep.
-func splitTokens(toks []token, sep string) func(func([]token) bool) {
-	return func(yield func([]token) bool) {
+func splitTokens(toks []sqltext.Token, sep string) func(func([]sqltext.Token) bool) {
+	return func(yield func([]sqltext.Token) bool) {
 		start := 0
 		for i, t := range toks {
-			if t.isPunct(sep) {
+			if t.IsPunct(sep) {
 				if !yield(toks[start:i]) {
 					return
 				}
@@ -158,32 +159,32 @@ func splitTokens(toks []token, sep string) func(func([]token) bool) {
 
 // isColumnWord reports a token that can name a column or an alias in a select list.
 // A reserved word there means something else, such as CURRENT_DATE.
-func (d dialect) isColumnWord(t token) bool {
-	return t.kind == tokIdent || (t.kind == tokWord && !d.reserved()[t.keyword()])
+func isColumnWord(d sqltext.Dialect, t sqltext.Token) bool {
+	return t.Kind == sqltext.TokIdent || (t.Kind == sqltext.TokWord && !d.Reserved()[t.Keyword()])
 }
 
-// selectItem reads one entry of a select list: [qualifier.]* or
+// parseSelectItem reads one entry of a select list: [qualifier.]* or
 // [qualifier.]column [[AS] alias]. Anything else is computed by the query.
-func (d dialect) selectItem(part []token) selectItem {
+func parseSelectItem(d sqltext.Dialect, part []sqltext.Token) selectItem {
 	var it selectItem
 	i := 0
-	for i+1 < len(part) && d.isColumnWord(part[i]) && part[i+1].isPunct(".") {
+	for i+1 < len(part) && isColumnWord(d, part[i]) && part[i+1].IsPunct(".") {
 		it.quals = append(it.quals, part[i])
 		i += 2
 	}
-	if i == len(part)-1 && part[i].isPunct("*") {
+	if i == len(part)-1 && part[i].IsPunct("*") {
 		it.star = true
 		return it
 	}
-	if i == len(part) || !d.isColumnWord(part[i]) {
+	if i == len(part) || !isColumnWord(d, part[i]) {
 		return selectItem{}
 	}
 	col := part[i]
 	i++
-	if i < len(part) && part[i].keyword() == "AS" {
+	if i < len(part) && part[i].Keyword() == "AS" {
 		i++
 	}
-	if i < len(part) && d.isColumnWord(part[i]) {
+	if i < len(part) && isColumnWord(d, part[i]) {
 		i++
 	}
 	if i != len(part) {
@@ -195,22 +196,22 @@ func (d dialect) selectItem(part []token) selectItem {
 
 // sameName reports whether a name as written in SQL means the stored name. Postgres
 // folds an unquoted name to lower case, and MySQL ignores case in column names.
-func (d dialect) sameName(written token, stored string) bool {
+func sameName(d sqltext.Dialect, written sqltext.Token, stored string) bool {
 	switch {
-	case written.kind == tokIdent:
-		return written.text == stored
-	case d == dPostgres:
-		return strings.ToLower(written.text) == stored
+	case written.Kind == sqltext.TokIdent:
+		return written.Text == stored
+	case d == sqltext.Postgres:
+		return strings.ToLower(written.Text) == stored
 	}
-	return strings.EqualFold(written.text, stored)
+	return strings.EqualFold(written.Text, stored)
 }
 
 // storedName is the name that a name as written stands for, as sameName compares it.
-func (d dialect) storedName(written token) string {
-	if written.kind == tokWord && d == dPostgres {
-		return strings.ToLower(written.text)
+func storedName(d sqltext.Dialect, written sqltext.Token) string {
+	if written.Kind == sqltext.TokWord && d == sqltext.Postgres {
+		return strings.ToLower(written.Text)
 	}
-	return written.text
+	return written.Text
 }
 
 // sourceTable finds the listed table that sel reads. Without a schema, it is the
@@ -218,13 +219,13 @@ func (d dialect) storedName(written token) string {
 func (m *model) sourceTable(sel tableSelect) int {
 	d := m.dialect()
 	return slices.IndexFunc(m.tables, func(t *dbTable) bool {
-		if !d.sameName(*sel.table, t.base) {
+		if !sameName(d, *sel.table, t.base) {
 			return false
 		}
 		if sel.schema == nil {
 			return !t.qualified
 		}
-		return d.sameName(*sel.schema, t.schema)
+		return sameName(d, *sel.schema, t.schema)
 	})
 }
 
@@ -237,20 +238,20 @@ type resultSource struct {
 
 // source matches sel's items to the columns of t, its table, and to the headers of
 // the result it returned. It fails when they disagree, as after the table changed.
-func (sel tableSelect) source(t *dbTable, d dialect, headers []string) (*resultSource, bool) {
-	ours := func(quals []token) bool {
+func (sel tableSelect) source(t *dbTable, d sqltext.Dialect, headers []string) (*resultSource, bool) {
+	ours := func(quals []sqltext.Token) bool {
 		if len(quals) == 0 {
 			return true
 		}
 		last := quals[len(quals)-1]
 		if sel.alias != nil {
-			if !d.sameName(last, d.storedName(*sel.alias)) {
+			if !sameName(d, last, storedName(d, *sel.alias)) {
 				return false
 			}
-		} else if !d.sameName(last, t.base) {
+		} else if !sameName(d, last, t.base) {
 			return false
 		}
-		return len(quals) == 1 || (len(quals) == 2 && d.sameName(quals[0], t.schema))
+		return len(quals) == 1 || (len(quals) == 2 && sameName(d, quals[0], t.schema))
 	}
 	src := &resultSource{table: t, pk: -1}
 	for _, it := range sel.items {
@@ -263,7 +264,7 @@ func (sel tableSelect) source(t *dbTable, d dialect, headers []string) (*resultS
 				src.cols = append(src.cols, c)
 			}
 		case it.column != nil && ours(it.quals):
-			src.cols = append(src.cols, slices.IndexFunc(t.columns, func(c string) bool { return d.sameName(*it.column, c) }))
+			src.cols = append(src.cols, slices.IndexFunc(t.columns, func(c string) bool { return sameName(d, *it.column, c) }))
 		default:
 			src.cols = append(src.cols, -1)
 		}
@@ -379,7 +380,7 @@ func (m *model) knownSource() *resultSource {
 	if r == nil {
 		return nil
 	}
-	sel, ok := m.dialect().tableSelect(r.text)
+	sel, ok := parseTableSelect(m.dialect(), r.text)
 	if !ok {
 		return nil
 	}
@@ -398,16 +399,16 @@ func (m *model) withSource(then func(*model, *resultSource) tea.Cmd) tea.Cmd {
 	if r == nil || len(r.grid.rows) == 0 {
 		return nil
 	}
-	sel, ok := m.dialect().tableSelect(r.text)
+	sel, ok := parseTableSelect(m.dialect(), r.text)
 	if !ok {
 		m.flash = "These rows are not one table's: only a SELECT from one table, without joins or grouping, leads back to it"
 		return nil
 	}
 	i := m.sourceTable(sel)
 	if i < 0 {
-		name := cleanCell(sel.table.text)
+		name := cleanCell(sel.table.Text)
 		if sel.schema != nil {
-			name = cleanCell(sel.schema.text) + "." + name
+			name = cleanCell(sel.schema.Text) + "." + name
 		}
 		m.flash, m.failed = name+" is not listed: open its schema, or name the schema in the query", true
 		return nil

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"fmt"
 	"io"
 	"strings"
@@ -46,7 +47,7 @@ func sized(t *testing.T, w, h int) *model {
 }
 
 func fixtureTable(name string, columns []string, rows int, cells func(i int) []string) *dbTable {
-	t := &dbTable{d: dPostgres, schema: "public", base: name, name: name, columns: columns, loaded: true, keysAsked: true}
+	t := &dbTable{d: sqltext.Postgres, schema: "public", base: name, name: name, columns: columns, loaded: true, keysAsked: true}
 	for i := 0; i < rows; i++ {
 		c := cells(i)
 		t.rows = append(t.rows, row{cells: c, orig: append([]string(nil), c...)})
@@ -431,7 +432,9 @@ func TestStartsWithNoConnections(t *testing.T) {
 type rawInput struct{ got tea.Msg }
 
 func (r *rawInput) Init() tea.Cmd { return nil }
-func (r *rawInput) View() string  { return "" }
+
+func (r *rawInput) View() string { return "" }
+
 func (r *rawInput) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if _, ok := msg.(tea.WindowSizeMsg); ok {
 		return r, nil
@@ -671,31 +674,6 @@ func TestNoTablesDoesNotCrash(t *testing.T) {
 	}
 }
 
-func TestIsReadOnly(t *testing.T) {
-	cases := map[string]bool{
-		"SELECT 1":                             true,
-		"  select 1;  ":                        true,
-		"-- note\nSELECT 1":                    true,
-		"/* c */ SELECT ';' , 'DROP TABLE x'":  true,
-		"WITH a AS (SELECT 1) SELECT * FROM a": true,
-		"WITH a AS (SELECT replace('x','y','z')) SELECT * FROM a": true,
-		"EXPLAIN SELECT 1":                       true,
-		"DELETE FROM users":                      false,
-		"SELECT 1; DELETE FROM users":            false,
-		"WITH a AS (SELECT 1) DELETE FROM users": false,
-		"PRAGMA table_info(users)":               false,
-		"DROP TABLE users":                       false,
-		"-- only a comment":                      false,
-	}
-	for q, want := range cases {
-		for _, d := range []dialect{dMySQL, dPostgres} {
-			if got := d.isReadOnly(q); got != want {
-				t.Errorf("%d isReadOnly(%q) = %v", d, q, got)
-			}
-		}
-	}
-}
-
 func TestAddConnectionForm(t *testing.T) {
 	m := sized(t, 120, 30)
 	before := len(m.conns)
@@ -776,7 +754,7 @@ func TestViewsFitTerminal(t *testing.T) {
 			"sql":  func(m *model) { press(m, "/") },
 			"suggest": func(m *model) {
 				long := "s" + strings.Repeat("x", 300)
-				m.tables = append(m.tables, &dbTable{d: dPostgres, schema: "public", base: long, name: long})
+				m.tables = append(m.tables, &dbTable{d: sqltext.Postgres, schema: "public", base: long, name: long})
 				press(m, "/")
 				m.query.SetValue("")
 				press(m, "s")

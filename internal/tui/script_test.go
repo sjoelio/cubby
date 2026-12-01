@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,66 +9,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
-
-func TestSplitStatements(t *testing.T) {
-	for _, c := range []struct {
-		name string
-		d    dialect
-		sql  string
-		want []string
-	}{
-		{"two reads", dPostgres, "select * from users; select * from licenses;", []string{"select * from users", "select * from licenses"}},
-		{"transaction", dMySQL, "start transaction; delete from users; rollback;", []string{"start transaction", "delete from users", "rollback"}},
-		{"no semicolon at the end", dMySQL, "select 1;\nselect 2", []string{"select 1", "select 2"}},
-		{"only semicolons", dMySQL, " ; ;; ", nil},
-		{"empty statements", dMySQL, ";select 1;;select 2;", []string{"select 1", "select 2"}},
-		{"only a comment", dPostgres, "-- nothing here", nil},
-		{"trailing comment", dPostgres, "select 1; -- done", []string{"select 1"}},
-		{"leading comment stays", dPostgres, "-- why\nselect 1; select 2", []string{"-- why\nselect 1", "select 2"}},
-		{"in a string", dPostgres, "select 'a;b'; select 2", []string{"select 'a;b'", "select 2"}},
-		{"doubled quote", dPostgres, "select 'it''s;'; select 2", []string{"select 'it''s;'", "select 2"}},
-		{"backslash in a Postgres string", dPostgres, `select 'a\'; select 2`, []string{`select 'a\'`, "select 2"}},
-		{"backslash in a MySQL string", dMySQL, `select 'a\';b'; select 2`, []string{`select 'a\';b'`, "select 2"}},
-		{"Postgres escape string", dPostgres, `select E'a\';b'; select 2`, []string{`select E'a\';b'`, "select 2"}},
-		{"quoted identifier", dPostgres, `select "a;b"; select 2`, []string{`select "a;b"`, "select 2"}},
-		{"MySQL identifier", dMySQL, "select `a;b`; select 2", []string{"select `a;b`", "select 2"}},
-		{"line comment", dMySQL, "select 1 -- a;b\n; select 2", []string{"select 1 -- a;b", "select 2"}},
-		{"MySQL hash comment", dMySQL, "select 1 # a;b\n; select 2", []string{"select 1 # a;b", "select 2"}},
-		{"nested Postgres comment", dPostgres, "select 1 /* a /* ; */ ; */; select 2", []string{"select 1 /* a /* ; */ ; */", "select 2"}},
-		{"dollar quotes", dPostgres, "do $x$ begin perform 1; end $x$; select 2", []string{"do $x$ begin perform 1; end $x$", "select 2"}},
-		{"parentheses", dPostgres, "create rule r as on insert to t do also (select 1; select 2); select 3", []string{"create rule r as on insert to t do also (select 1; select 2)", "select 3"}},
-		{"unterminated string stays together", dPostgres, "select 'a; select 2", []string{"select 'a; select 2"}},
-		{"unterminated string after a statement", dPostgres, "select 1; 'a; b", []string{"select 1", "'a; b"}},
-		{"unterminated identifier", dPostgres, `select 1; "a; b`, []string{"select 1", `"a; b`}},
-		{"executable comment runs", dMySQL, "/*!40101 SET NAMES utf8 */; select 2", []string{"/*!40101 SET NAMES utf8 */", "select 2"}},
-		{"MySQL procedure", dMySQL, "create procedure p() begin select 1; select 2; end; select 3", []string{"create procedure p() begin select 1; select 2; end", "select 3"}},
-		{"MySQL definer", dMySQL, "create definer=a@b procedure p() begin select 1; end; select 3", []string{"create definer=a@b procedure p() begin select 1; end", "select 3"}},
-		{"MySQL nested blocks", dMySQL,
-			"create procedure p() begin if a then select 1; end if; while b do begin select 2; end; end while; case c when 1 then select 3; end case; set x = case when 1 then 2 end; end; select 4",
-			[]string{"create procedure p() begin if a then select 1; end if; while b do begin select 2; end; end while; case c when 1 then select 3; end case; set x = case when 1 then 2 end; end", "select 4"}},
-		{"MySQL trigger", dMySQL, "create trigger t before insert on x for each row begin set new.a = 1; set new.b = 2; end; select 1", []string{"create trigger t before insert on x for each row begin set new.a = 1; set new.b = 2; end", "select 1"}},
-		{"Postgres BEGIN ATOMIC", dPostgres, "create function f() returns int language sql begin atomic select 1; select 2; end; select 3", []string{"create function f() returns int language sql begin atomic select 1; select 2; end", "select 3"}},
-		{"BEGIN alone is a transaction", dPostgres, "begin; delete from t; end;", []string{"begin", "delete from t", "end"}},
-		{"a table called event", dMySQL, "create table event (begin int); select 1", []string{"create table event (begin int)", "select 1"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var got []string
-			for _, s := range c.d.splitStatements(c.sql) {
-				got = append(got, s.text)
-			}
-			if !slices.Equal(got, c.want) {
-				t.Fatalf("got  %q\nwant %q", got, c.want)
-			}
-		})
-	}
-}
-
-func TestLabelIsOneLineWithoutLeadingComment(t *testing.T) {
-	got := dPostgres.splitStatements("-- why\nselect a,\n  b\tfrom t; select 2")[0].label
-	if got != "select a, b from t" {
-		t.Fatalf("label = %q", got)
-	}
-}
 
 // finishScript shows results as if a run of them had just ended.
 func finishScript(m *model, results ...queryResult) {

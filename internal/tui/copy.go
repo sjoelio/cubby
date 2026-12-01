@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"fmt"
 	"slices"
 	"strings"
@@ -46,7 +47,7 @@ type copyJob struct {
 	note    string
 	formats []copyFormat
 
-	d         dialect
+	d         sqltext.Dialect
 	db        *session     // the server that says how long a statement can be
 	table     string       // the target of an INSERT, ready for use in SQL
 	types     []string     // each column's type, or nil when unknown
@@ -163,7 +164,7 @@ func (m *model) startCopy() {
 		source = t.name
 		job.formats = append(job.formats, copySQL)
 		job.types, job.generated = t.types, t.generated
-		job.table = t.d.quote(t.base)
+		job.table = t.d.Quote(t.base)
 		if t.qualified {
 			job.table = t.ident()
 		}
@@ -280,7 +281,7 @@ func (j *copyJob) renderInserts(limit int) (string, int) {
 	var columns []string
 	for c, h := range j.headers {
 		if !j.generated[c] {
-			columns = append(columns, j.d.quote(h))
+			columns = append(columns, j.d.Quote(h))
 		}
 	}
 	head := fmt.Sprintf("INSERT INTO %s (%s) VALUES\n", j.table, strings.Join(columns, ", "))
@@ -297,7 +298,7 @@ func (j *copyJob) renderInserts(limit int) (string, int) {
 			if c < len(j.types) {
 				typ = j.types[c]
 			}
-			values = append(values, j.d.literal(v, typ))
+			values = append(values, j.d.Literal(v, typ))
 		}
 		tuple := "(" + strings.Join(values, ", ") + ")"
 		switch {

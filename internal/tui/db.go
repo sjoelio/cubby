@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"database/sql"
 	"encoding/hex"
 	"fmt"
@@ -11,6 +12,32 @@ import (
 	"time"
 	"unicode/utf8"
 )
+
+const (
+	// A Postgres protocol message holds at most 1 GiB, whatever the server's settings.
+	postgresMaxMessage = 1 << 30
+	// Used when a MySQL server does not say: no default for max_allowed_packet is lower.
+	mysqlFallbackPacket = 1 << 20
+	// Room for what a server counts besides the statement's text.
+	statementMargin = 1 << 10
+)
+
+// maxStatementBytes is how long a statement this server accepts can be. Copied rows are
+// literals, not bind parameters, so length is the only limit on how many fit.
+func maxStatementBytes(ctx context.Context, db *session, d sqltext.Dialect) int {
+	if d == sqltext.Postgres {
+		return postgresMaxMessage - statementMargin
+	}
+	packet := mysqlFallbackPacket
+	if rows, err := db.QueryAside(ctx, "SELECT @@max_allowed_packet"); err == nil {
+		if _, data, _, err := readRows(rows, 0, nil); err == nil && len(data) == 1 {
+			if n, err := strconv.Atoi(data[0][0]); err == nil {
+				packet = n
+			}
+		}
+	}
+	return packet - statementMargin
+}
 
 // maxRows caps rows held in memory for one result or table.
 const maxRows = 1000
@@ -105,16 +132,16 @@ type queryDoneMsg struct {
 // outside a transaction commits by itself. It stops at the first failure, because
 // running on could COMMIT what the failure left half done, which leaves any
 // transaction open for the user to end.
-func executeScript(ctx context.Context, db *session, d dialect, stmts []statement) []queryResult {
+func executeScript(ctx context.Context, db *session, d sqltext.Dialect, stmts []sqltext.Statement) []queryResult {
 	out := make([]queryResult, len(stmts))
 	stopped := false
 	for i, s := range stmts {
 		if stopped {
-			out[i] = queryResult{sql: s.label, text: s.text, skipped: true}
+			out[i] = queryResult{sql: s.Label, text: s.Text, skipped: true}
 			continue
 		}
-		out[i] = execute(ctx, db, d, s.text, !d.isReadOnly(s.text))
-		out[i].sql, out[i].text = s.label, s.text
+		out[i] = execute(ctx, db, d, s.Text, !d.IsReadOnly(s.Text))
+		out[i].sql, out[i].text = s.Label, s.Text
 		stopped = out[i].err != nil
 	}
 	return out
@@ -122,12 +149,12 @@ func executeScript(ctx context.Context, db *session, d dialect, stmts []statemen
 
 // execute runs a statement. wrote says it may have changed data, so the caller
 // reloads tables afterwards.
-func execute(ctx context.Context, db *session, d dialect, text string, wrote bool) queryResult {
+func execute(ctx context.Context, db *session, d sqltext.Dialect, text string, wrote bool) queryResult {
 	start := time.Now()
 	r := queryResult{wrote: wrote}
 	// Cancelling a statement can end the session, which only the next one would see.
 	defer db.recheck()
-	if d.keepsState(text) {
+	if d.KeepsState(text) {
 		defer db.markStateful()
 	}
 	defer func() {
@@ -135,7 +162,7 @@ func execute(ctx context.Context, db *session, d dialect, text string, wrote boo
 			db.noteTx(d, text)
 		}
 	}()
-	if wrote && !d.returnsRows(text) {
+	if wrote && !d.ReturnsRows(text) {
 		res, err := db.ExecContext(ctx, text)
 		r.err = err
 		if err == nil {
@@ -148,7 +175,7 @@ func execute(ctx context.Context, db *session, d dialect, text string, wrote boo
 		defer stop()
 		rows, err := db.QueryContext(ctx, text)
 		if err == nil {
-			r.types = d.resultTypes(rows)
+			r.types = d.ResultTypes(rows)
 			r.headers, r.rows, r.truncated, err = readRows(rows, maxRows, stop)
 		}
 		r.err = err
@@ -192,13 +219,13 @@ func queryAll(ctx context.Context, db *session, text string, args ...any) ([][]s
 
 // loadTables lists tables without reading them: a server may hold thousands. It
 // lists one schema when given its name, and otherwise what the session can see.
-func loadTables(ctx context.Context, db *session, d dialect, schema string) ([]*dbTable, error) {
+func loadTables(ctx context.Context, db *session, d sqltext.Dialect, schema string) ([]*dbTable, error) {
 	var names [][]string
 	var err error
 	if schema != "" {
-		names, err = queryAll(ctx, db, d.schemaTablesSQL(), schema)
+		names, err = queryAll(ctx, db, d.SchemaTablesSQL(), schema)
 	} else {
-		names, err = queryAll(ctx, db, d.listTablesSQL())
+		names, err = queryAll(ctx, db, d.ListTablesSQL())
 	}
 	if err != nil {
 		return nil, err
@@ -232,12 +259,12 @@ type catalog struct {
 // and exists. A statement that replaced the chosen schema ends the choice. Failing to
 // read the table is recorded on it, so the rest stay usable. A session that lists
 // databases lists those instead, as schemas: see loadDatabases.
-func loadCatalog(ctx context.Context, db *session, d dialect, schema, current string) (catalog, error) {
+func loadCatalog(ctx context.Context, db *session, d sqltext.Dialect, schema, current string) (catalog, error) {
 	if db.databases {
 		return loadDatabases(ctx, db, d, schema, current)
 	}
 	var c catalog
-	def, err := queryAll(ctx, db, d.defaultSchemaSQL())
+	def, err := queryAll(ctx, db, d.DefaultSchemaSQL())
 	if err != nil {
 		return c, err
 	}
@@ -248,7 +275,7 @@ func loadCatalog(ctx context.Context, db *session, d dialect, schema, current st
 	}
 	c.browsing = def[0][0] == "" || selected != ""
 	if c.browsing {
-		names, err := queryAll(ctx, db, d.listSchemasSQL())
+		names, err := queryAll(ctx, db, d.ListSchemasSQL())
 		if err != nil {
 			return c, err
 		}
@@ -271,9 +298,9 @@ func loadCatalog(ctx context.Context, db *session, d dialect, schema, current st
 // loadDatabases is loadCatalog for a session that lists databases. The schema it is
 // given is a database, whose tables are listed only when the session is on it: then
 // they are those of every schema, as on a connection that names the database.
-func loadDatabases(ctx context.Context, db *session, d dialect, database, current string) (catalog, error) {
+func loadDatabases(ctx context.Context, db *session, d sqltext.Dialect, database, current string) (catalog, error) {
 	c := catalog{browsing: true, databases: true}
-	names, err := queryAll(ctx, db, listDatabasesSQL)
+	names, err := queryAll(ctx, db, sqltext.ListDatabasesSQL)
 	if err != nil {
 		return c, err
 	}
@@ -322,14 +349,14 @@ func loadTable(ctx context.Context, db *session, ref *dbTable) (*dbTable, error)
 	}
 	selectCols := make([]string, len(t.columns))
 	for i, c := range t.columns {
-		selectCols[i] = t.d.quote(c)
+		selectCols[i] = t.d.Quote(c)
 	}
 	orderBy := ""
 	if t.pk >= 0 {
-		orderBy = t.d.quote(t.columns[t.pk])
+		orderBy = t.d.Quote(t.columns[t.pk])
 	}
 	// One row over the cap, so readRows can tell that more exist.
-	query := t.d.selectLimited(strings.Join(selectCols, ", "), t.ident(), orderBy, maxRows+1)
+	query := t.d.SelectLimited(strings.Join(selectCols, ", "), t.ident(), orderBy, maxRows+1)
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
@@ -347,21 +374,21 @@ func loadTable(ctx context.Context, db *session, ref *dbTable) (*dbTable, error)
 
 // loadMeta reads a table's columns, indexes and constraints.
 func loadMeta(ctx context.Context, db *session, t *dbTable) error {
-	info, err := queryAll(ctx, db, t.d.columnsSQL(), t.schema, t.base)
+	info, err := queryAll(ctx, db, t.d.ColumnsSQL(), t.schema, t.base)
 	if err != nil {
 		return err
 	}
-	indexRows, err := queryAll(ctx, db, t.d.indexesSQL(), t.schema, t.base)
+	indexRows, err := queryAll(ctx, db, t.d.IndexesSQL(), t.schema, t.base)
 	if err != nil {
 		return err
 	}
-	constraintRows, err := queryAll(ctx, db, t.d.constraintsSQL(), t.schema, t.base)
+	constraintRows, err := queryAll(ctx, db, t.d.ConstraintsSQL(), t.schema, t.base)
 	if err != nil {
 		return err
 	}
 	var pkCols []string
 	for _, ix := range indexRows {
-		if ix[3] == originPrimary {
+		if ix[3] == sqltext.OriginPrimary {
 			pkCols = strings.Split(ix[1], ", ")
 		}
 	}
@@ -377,7 +404,7 @@ func loadMeta(ctx context.Context, db *session, t *dbTable) error {
 		}
 		// The server fills these in, and may refuse a value. A binary cell shows as text
 		// that would be stored as those characters, not as the original bytes.
-		if c[4] == "1" || t.d.isBinaryType(c[1]) {
+		if c[4] == "1" || t.d.IsBinaryType(c[1]) {
 			if t.notCopied == nil {
 				t.notCopied = map[int]bool{}
 			}
@@ -394,7 +421,7 @@ func loadMeta(ctx context.Context, db *session, t *dbTable) error {
 	}
 	// The keys let the grid follow a reference. Without them it cannot, but the table
 	// still opens, and completion asks again.
-	if keyRows, err := queryAll(ctx, db, t.d.foreignKeysSQL(), t.schema, t.base, t.schema, t.base); err == nil {
+	if keyRows, err := queryAll(ctx, db, t.d.ForeignKeysSQL(), t.schema, t.base, t.schema, t.base); err == nil {
 		t.foreignKeys, t.keysAsked = foreignKeysFrom(keyRows), true
 	}
 	t.meta = [3]grid{

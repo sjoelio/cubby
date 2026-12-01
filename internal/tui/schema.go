@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"slices"
 	"strings"
 	"time"
@@ -53,7 +54,7 @@ func (m *model) newSchema() tea.Cmd {
 }
 
 func (m *model) renameSchema(name string) tea.Cmd {
-	if !m.dialect().canRenameSchema() {
+	if !m.dialect().CanRenameSchema() {
 		m.flash, m.failed = "MySQL has no statement to rename a schema", true
 		return nil
 	}
@@ -72,7 +73,7 @@ func (m *model) dropSchema(name string) {
 	}
 	shown := cleanCell(name)
 	title := "Drop schema " + shown + " and every table in it? This cannot be undone."
-	if m.dialect() == dPostgres {
+	if m.dialect() == sqltext.Postgres {
 		title = "Drop schema " + shown + "? The server refuses if anything is still in it."
 	}
 	m.change = &schemaChange{
@@ -82,7 +83,7 @@ func (m *model) dropSchema(name string) {
 		done:  "Dropped schema " + shown,
 		fail:  "Could not drop " + shown,
 	}
-	m.confirmSQL = m.dialect().dropSchemaSQL(name)
+	m.confirmSQL = m.dialect().DropSchemaSQL(name)
 	m.screen = screenConfirm
 }
 
@@ -120,14 +121,14 @@ func (m *model) updateSchemaName(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			c.doing = "Creating " + shown
 			c.done = "Created schema " + shown
 			c.fail = "Could not create " + shown
-			m.confirmSQL = m.dialect().createSchemaSQL(name)
+			m.confirmSQL = m.dialect().CreateSchemaSQL(name)
 		} else {
 			old := cleanCell(c.from)
 			c.title = "Rename this schema?"
 			c.doing = "Renaming " + old
 			c.done = "Renamed schema " + old + " to " + shown
 			c.fail = "Could not rename " + old
-			m.confirmSQL = m.dialect().renameSchemaSQL(c.from, name)
+			m.confirmSQL = m.dialect().RenameSchemaSQL(c.from, name)
 		}
 		m.schemaName.Blur()
 		m.screen = screenConfirm

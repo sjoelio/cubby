@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"fmt"
 	"time"
 
@@ -173,11 +174,11 @@ func (m *model) refuseReadOnly() bool {
 	return true
 }
 
-func (m *model) dialect() dialect {
+func (m *model) dialect() sqltext.Dialect {
 	if m.activeConn < 0 {
-		return dMySQL
+		return sqltext.MySQL
 	}
-	return dialectFor(m.conns[m.activeConn].kind)
+	return sqltext.DialectFor(m.conns[m.activeConn].kind)
 }
 
 // opDoneMsg carries a finished background operation's effect on the model.

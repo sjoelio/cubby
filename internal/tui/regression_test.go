@@ -5,62 +5,6 @@ import (
 	"testing"
 )
 
-func TestClassifyingSQLFollowsEachServersLexer(t *testing.T) {
-	for _, c := range []struct {
-		d    dialect
-		sql  string
-		read bool
-	}{
-		// 5--1 is arithmetic on MySQL, so what follows is not a comment.
-		{dMySQL, "SELECT 1--1 INTO OUTFILE '/tmp/x'", false},
-		{dMySQL, "SELECT 1 -- INTO OUTFILE", true},
-		{dMySQL, "SELECT 1 --", true},
-		// Postgres comments nest: the string below starts after the comment ended.
-		{dPostgres, "SELECT 1 /* /* */ ' */ ; DROP TABLE x; --'", false},
-		{dPostgres, "SELECT 1 /* a /* b */ c */", true},
-		{dMySQL, "SELECT 1 /* /* */", true},
-		// A backtick quotes nothing on Postgres.
-		{dPostgres, "SELECT 1 ` ; DROP TABLE x; --`", false},
-		{dMySQL, "SELECT `a;b` FROM t", true},
-		// A carriage return ends a Postgres line comment.
-		{dPostgres, "SELECT 1 -- x\r; DROP TABLE y", false},
-		{dMySQL, "SELECT 1 /*M! INTO OUTFILE '/tmp/x' */", false},
-		{dPostgres, "SELECT * FROM t FOR NO KEY UPDATE", false},
-		{dPostgres, "EXPLAIN ANALYZE EXECUTE wipe", false},
-	} {
-		if got := c.d.isReadOnly(c.sql); got != c.read {
-			t.Errorf("%d %q: read-only %v", c.d, c.sql, got)
-		}
-	}
-}
-
-func TestTxOpenAfter(t *testing.T) {
-	for _, c := range []struct {
-		sql      string
-		was, now bool
-	}{
-		{"BEGIN", false, true},
-		{"start transaction", false, true},
-		{"SELECT 1", true, true},
-		{"SELECT 1", false, false},
-		{"COMMIT", true, false},
-		{"rollback;", true, false},
-		{"END", true, false},
-		{"ROLLBACK TO SAVEPOINT a", true, true},
-		{"ROLLBACK TO a", true, true},
-		{"ROLLBACK WORK TO a", true, true},
-		{"COMMIT AND CHAIN", true, true},
-		{"COMMIT AND NO CHAIN", true, false},
-		{"BEGIN; UPDATE t SET a = 1; COMMIT", false, false},
-		{"COMMIT; BEGIN", true, true},
-		{"-- BEGIN\nSELECT 1", false, false},
-	} {
-		if got := dPostgres.txOpenAfter(c.sql, c.was); got != c.now {
-			t.Errorf("%q from %v: got %v", c.sql, c.was, got)
-		}
-	}
-}
-
 func TestFormatFloat(t *testing.T) {
 	for v, want := range map[any]string{
 		float64(1000000):     "1000000",

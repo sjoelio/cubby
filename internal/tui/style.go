@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cubby/internal/sqltext"
 	"regexp"
 	"strings"
 	"unicode"
@@ -29,10 +30,7 @@ var (
 	bold  = lipgloss.NewStyle().Foreground(cViolet).Bold(true)
 )
 
-var (
-	numberRe = regexp.MustCompile(`^-?\d+(\.\d+)?$`)
-	dateRe   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
-)
+var dateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
 
 func oneLine(err error) string { return cleanCell(err.Error()) }
 
@@ -107,7 +105,7 @@ func cellStyle(v string) lipgloss.Style {
 		return lipgloss.NewStyle().Foreground(cGreen)
 	case v == "false":
 		return lipgloss.NewStyle().Foreground(cPink)
-	case numberRe.MatchString(v):
+	case sqltext.IsNumber(v):
 		return lipgloss.NewStyle().Foreground(cCyan)
 	case dateRe.MatchString(v):
 		return lipgloss.NewStyle().Foreground(cViolet)

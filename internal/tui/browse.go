@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sqltext"
 	"errors"
 	"fmt"
 	"slices"
@@ -13,7 +14,7 @@ import (
 // connect opens connection i and makes it the active one.
 func (m *model) connect(i int) tea.Cmd {
 	c := m.conns[i]
-	d := dialectFor(c.kind)
+	d := sqltext.DialectFor(c.kind)
 	current, schema := "", ""
 	if i == m.activeConn {
 		current, schema = m.table().name, m.schema

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cubby/internal/sqltext"
 	"slices"
 	"strings"
 	"testing"
@@ -44,7 +45,7 @@ func TestTableSelectReadsOnlyOneTablesRows(t *testing.T) {
 		{"SELECT 1", false},
 		{"UPDATE users SET name = 'x'", false},
 	} {
-		if _, ok := dPostgres.tableSelect(tc.text); ok != tc.ok {
+		if _, ok := parseTableSelect(sqltext.Postgres, tc.text); ok != tc.ok {
 			t.Errorf("%s: ok = %v", tc.text, ok)
 		}
 	}
@@ -67,18 +68,18 @@ func TestResultColumnsMatchTheTableByTheSelectList(t *testing.T) {
 		// A qualifier that is not the table's is not its column.
 		{"SELECT other.id, users.name FROM users", []string{"id", "name"}, []int{-1, 2}, -1},
 	} {
-		sel, ok := dPostgres.tableSelect(tc.text)
+		sel, ok := parseTableSelect(sqltext.Postgres, tc.text)
 		if !ok {
 			t.Fatalf("%s: not read", tc.text)
 		}
-		src, ok := sel.source(users, dPostgres, tc.headers)
+		src, ok := sel.source(users, sqltext.Postgres, tc.headers)
 		if !ok || !slices.Equal(src.cols, tc.cols) || src.pk != tc.pk {
 			t.Errorf("%s: ok %v %+v", tc.text, ok, src)
 		}
 	}
 	// The table gained a column since the query ran.
-	sel, _ := dPostgres.tableSelect("SELECT * FROM users")
-	if _, ok := sel.source(users, dPostgres, []string{"id", "email"}); ok {
+	sel, _ := parseTableSelect(sqltext.Postgres, "SELECT * FROM users")
+	if _, ok := sel.source(users, sqltext.Postgres, []string{"id", "email"}); ok {
 		t.Error("a * that no longer matches was accepted")
 	}
 }
