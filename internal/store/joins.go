@@ -1,4 +1,4 @@
-package tui
+package store
 
 import (
 	"encoding/json"
@@ -11,8 +11,8 @@ import (
 	"cubby/internal/complete"
 )
 
-// loadJoins reads the join history. A missing file means none is kept yet.
-func loadJoins(path string) (map[string]complete.JoinHistory, error) {
+// LoadJoins reads the join history. A missing file means none is kept yet.
+func LoadJoins(path string) (map[string]complete.JoinHistory, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return map[string]complete.JoinHistory{}, nil
@@ -27,7 +27,7 @@ func loadJoins(path string) (map[string]complete.JoinHistory, error) {
 	return joins, nil
 }
 
-func saveJoins(path string, joins map[string]complete.JoinHistory) error {
+func SaveJoins(path string, joins map[string]complete.JoinHistory) error {
 	data, err := json.MarshalIndent(joins, "", "  ")
 	if err != nil {
 		return err
@@ -35,7 +35,7 @@ func saveJoins(path string, joins map[string]complete.JoinHistory) error {
 	return writeFileAtomic(path, append(data, '\n'))
 }
 
-// joinsPathBeside is the file for the join history, next to the connections file.
-func joinsPathBeside(connsPath string) string {
+// JoinsPathBeside is the file for the join history, next to the connections file.
+func JoinsPathBeside(connsPath string) string {
 	return filepath.Join(filepath.Dir(connsPath), "joins.json")
 }

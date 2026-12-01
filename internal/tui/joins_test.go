@@ -12,12 +12,13 @@ import (
 
 	"cubby/internal/complete"
 	"cubby/internal/db"
+	"cubby/internal/store"
 )
 
 func TestRecentJoinsComeFirst(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "connections.json")
-	if _, err := saveConnections(path, []db.Connection{{Name: "one"}, {Name: "two"}}, nil); err != nil {
+	if _, err := store.SaveConnections(path, []db.Connection{{Name: "one"}, {Name: "two"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	m := typing(t, "")

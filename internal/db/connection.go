@@ -25,7 +25,7 @@ func init() {
 
 type Connection struct {
 	Name, Kind, Host, Port, User, Database string
-	Password, Options                      string // the password is saved in the keychain: see store.go
+	Password, Options                      string // the password is saved in the keychain: see package store
 	SSH                                    string // ssh destination to tunnel through, if any
 	ReadOnly                               bool   // the server and the UI refuse writes
 	Connected                              bool

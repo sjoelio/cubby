@@ -1,4 +1,6 @@
-package tui
+// Package store keeps what cubby remembers between runs: the saved connections, with
+// their passwords in the system keychain, and the joins accepted in completion.
+package store
 
 import (
 	"encoding/json"
@@ -30,23 +32,23 @@ type savedConnection struct {
 	ReadOnly bool   `json:"read_only"`
 }
 
-// keychainService is the service of every keychain item that cubby saves.
-const keychainService = "cubby"
+// KeychainService is the service of every keychain item that cubby saves.
+const KeychainService = "cubby"
 
-// legacyName is cubby's old name. Its config directory and keychain items move over.
-const legacyName = "dbtui"
+// LegacyName is cubby's old name. Its config directory and keychain items move over.
+const LegacyName = "dbtui"
 
-// secretKey is the keychain account that holds connection c's password. It is made of
+// SecretKey is the keychain account that holds connection c's password. It is made of
 // the settings that pick the server and the user, so an item that the file no longer
 // matches can never send its password to another server.
-func secretKey(c db.Connection) string {
+func SecretKey(c db.Connection) string {
 	key, _ := json.Marshal([]string{c.Name, c.Kind, c.Host, c.Port, c.User, c.Database})
 	return string(key)
 }
 
-// connectionsPath returns ~/.config/cubby/connections.json. os.UserConfigDir is not used
+// ConnectionsPath returns ~/.config/cubby/connections.json. os.UserConfigDir is not used
 // because on macOS it points to ~/Library/Application Support.
-func connectionsPath() (string, error) {
+func ConnectionsPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -54,25 +56,25 @@ func connectionsPath() (string, error) {
 	return filepath.Join(home, ".config", "cubby", "connections.json"), nil
 }
 
-// moveLegacyDir moves the config directory of legacyName, beside the one that holds
+// MoveLegacyDir moves the config directory of LegacyName, beside the one that holds
 // path, into its place. It does nothing when that directory exists already, or when
 // there is nothing to move.
-func moveLegacyDir(path string) error {
+func MoveLegacyDir(path string) error {
 	dir := filepath.Dir(path)
 	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	err := os.Rename(filepath.Join(filepath.Dir(dir), legacyName), dir)
+	err := os.Rename(filepath.Join(filepath.Dir(dir), LegacyName), dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	return err
 }
 
-// loadConnections reads the saved connections, with their passwords from the keychain.
+// LoadConnections reads the saved connections, with their passwords from the keychain.
 // A missing file means none are saved. It also returns the passwords that it read from
-// the keychain, by secretKey. A keychain item that is gone leaves its password empty.
-func loadConnections(path string) ([]db.Connection, map[string]string, error) {
+// the keychain, by SecretKey. A keychain item that is gone leaves its password empty.
+func LoadConnections(path string) ([]db.Connection, map[string]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil
@@ -94,12 +96,12 @@ func loadConnections(path string) ([]db.Connection, map[string]string, error) {
 		if !s.Keychain {
 			continue
 		}
-		key := secretKey(conns[i])
-		password, err := keyring.Get(keychainService, key)
+		key := SecretKey(conns[i])
+		password, err := keyring.Get(KeychainService, key)
 		if errors.Is(err, keyring.ErrNotFound) {
 			// An item saved under the old name is used, but is not held, so
 			// restoreConns moves it.
-			if password, err := keyring.Get(legacyName, key); err == nil {
+			if password, err := keyring.Get(LegacyName, key); err == nil {
 				conns[i].Password = password
 			}
 			continue
@@ -112,20 +114,20 @@ func loadConnections(path string) ([]db.Connection, map[string]string, error) {
 	return conns, held, nil
 }
 
-// keychainError reports that the file was saved with its passwords in it, because the
+// KeychainError reports that the file was saved with its passwords in it, because the
 // keychain could not take them.
-type keychainError struct{ err error }
+type KeychainError struct{ err error }
 
-func (e keychainError) Error() string {
+func (e KeychainError) Error() string {
 	return "passwords kept in the file: keychain: " + e.err.Error()
 }
 
-// saveConnections writes the connections to path and their passwords to the keychain.
-// held is what the keychain holds, by secretKey, and it returns what the keychain holds
+// SaveConnections writes the connections to path and their passwords to the keychain.
+// held is what the keychain holds, by SecretKey, and it returns what the keychain holds
 // afterwards. An item is removed only once the file no longer needs it, so a failed
 // write leaves the old file working. If the keychain fails, the passwords go into the
-// file, and the error is a keychainError.
-func saveConnections(path string, conns []db.Connection, held map[string]string) (map[string]string, error) {
+// file, and the error is a KeychainError.
+func SaveConnections(path string, conns []db.Connection, held map[string]string) (map[string]string, error) {
 	saved := make([]savedConnection, len(conns))
 	want := map[string]string{}
 	for i, c := range conns {
@@ -138,7 +140,7 @@ func saveConnections(path string, conns []db.Connection, held map[string]string)
 		}
 		// Two connections with the same key but different passwords cannot share an
 		// item, so the later one keeps its password in the file.
-		key := secretKey(c)
+		key := SecretKey(c)
 		if p, ok := want[key]; ok && p != c.Password {
 			continue
 		}
@@ -154,7 +156,7 @@ func saveConnections(path string, conns []db.Connection, held map[string]string)
 		if p, ok := held[key]; ok && p == password {
 			continue
 		}
-		if kerr = keyring.Set(keychainService, key, password); kerr != nil {
+		if kerr = keyring.Set(KeychainService, key, password); kerr != nil {
 			break
 		}
 		now[key] = password
@@ -172,13 +174,13 @@ func saveConnections(path string, conns []db.Connection, held map[string]string)
 		return now, err
 	}
 	if kerr != nil {
-		return now, keychainError{kerr}
+		return now, KeychainError{kerr}
 	}
 	for key := range now {
 		if _, ok := want[key]; ok {
 			continue
 		}
-		if err := keyring.Delete(keychainService, key); err == nil || errors.Is(err, keyring.ErrNotFound) {
+		if err := keyring.Delete(KeychainService, key); err == nil || errors.Is(err, keyring.ErrNotFound) {
 			delete(now, key)
 		}
 	}
@@ -210,57 +212,4 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
-}
-
-// persistConns writes the connection list, if this model has a file for it. It
-// returns a note for the flash when that fails: the connections stay usable until quit.
-func (m *model) persistConns() string {
-	if m.connsPath == "" {
-		return ""
-	}
-	held, err := saveConnections(m.connsPath, m.conns, m.secrets)
-	m.secrets = held
-	var kerr keychainError
-	if errors.As(err, &kerr) {
-		return " (" + oneLine(err) + ")"
-	}
-	if err != nil {
-		return " (not saved: " + oneLine(err) + ")"
-	}
-	return ""
-}
-
-// restoreConns loads the saved connections into the model. If the file cannot be read,
-// the model stops saving, so that it does not overwrite connections it could not load.
-func (m *model) restoreConns(path string) {
-	conns, held, err := loadConnections(path)
-	if err != nil {
-		m.flash, m.failed = "Connections will not be saved: "+oneLine(err), true
-		return
-	}
-	m.connsPath, m.conns, m.secrets = path, conns, held
-	// Without its history, completion still works: it only stops remembering joins.
-	if joins, err := loadJoins(joinsPathBeside(path)); err == nil {
-		m.joins, m.joinsPath = joins, joinsPathBeside(path)
-	}
-	if len(conns) == 0 {
-		return
-	}
-	m.flash = "Loaded saved connections: press enter to connect"
-	// A password that is not in the keychain yet, as in a file from before it was
-	// used, or one saved under the old name, moves there now.
-	for _, c := range conns {
-		if _, ok := held[secretKey(c)]; c.Password != "" && !ok {
-			if note := m.persistConns(); note != "" {
-				m.flash, m.failed = m.flash+note, true
-				return
-			}
-			m.flash = "Moved saved passwords into the keychain: press enter to connect"
-			// Only now is every password saved again, so the old items can go.
-			for _, c := range conns {
-				_ = keyring.Delete(legacyName, secretKey(c))
-			}
-			return
-		}
-	}
 }

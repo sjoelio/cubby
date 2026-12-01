@@ -48,7 +48,7 @@ type model struct {
 
 	conns      []db.Connection
 	connsPath  string                          // the file that keeps conns; empty means they are not saved
-	secrets    map[string]string               // the passwords that the keychain holds, by secretKey
+	secrets    map[string]string               // the passwords that the keychain holds, by SecretKey
 	joins      map[string]complete.JoinHistory // the joins last accepted, by connection name
 	joinsPath  string                          // the file that keeps joins; empty means they are not saved
 	activeConn int                             // -1 until a connection opens

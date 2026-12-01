@@ -13,6 +13,7 @@ import (
 	"cubby/internal/complete"
 	"cubby/internal/db"
 	"cubby/internal/sqltext"
+	"cubby/internal/store"
 )
 
 // queryState reads the completions at the SQL box's cursor, even while hidden.
@@ -283,7 +284,7 @@ func (m *model) rememberJoin(l complete.JoinLink) {
 	if m.joinsPath == "" {
 		return
 	}
-	if err := saveJoins(m.joinsPath, m.joins); err != nil {
+	if err := store.SaveJoins(m.joinsPath, m.joins); err != nil {
 		m.flash, m.failed = "Recent joins not saved: "+oneLine(err), true
 	}
 }
