@@ -116,7 +116,7 @@ func TestOpenDatabaseChangesOnlyTheDatabase(t *testing.T) {
 	if !s.databases || s.database != "my db?" {
 		t.Fatalf("databases=%v database=%q", s.databases, s.database)
 	}
-	if s.tunnel == nil || s.tunnel.dest != "jump" {
+	if s.tunnel == nil || s.tunnel.Dest != "jump" {
 		t.Fatalf("tunnel = %+v", s.tunnel)
 	}
 	if s.guard != dPostgres.readOnlySQL() {

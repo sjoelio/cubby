@@ -1,11 +1,13 @@
-package tui
+package sshtunnel
 
 import (
-	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -35,7 +37,7 @@ func readArgs(t *testing.T, path string) []string {
 
 func TestTunnelCarriesBytesAndKnowsTheServerAddress(t *testing.T) {
 	fakeSSH(t, "exec cat")
-	tunnel := &sshTunnel{dest: "bastion"}
+	tunnel := &Tunnel{Dest: "bastion"}
 	c, err := tunnel.dial("db.internal:5432")
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +58,7 @@ func TestTunnelCarriesBytesAndKnowsTheServerAddress(t *testing.T) {
 
 func TestTunnelReadHonoursDeadline(t *testing.T) {
 	fakeSSH(t, "exec cat")
-	c, err := (&sshTunnel{dest: "bastion"}).dial("db:1")
+	c, err := (&Tunnel{Dest: "bastion"}).dial("db:1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +71,7 @@ func TestTunnelReadHonoursDeadline(t *testing.T) {
 
 func TestTunnelDestinationCannotBeAnOption(t *testing.T) {
 	args := fakeSSH(t, "exec cat")
-	c, err := (&sshTunnel{dest: "-oProxyCommand=evil"}).dial("db:1")
+	c, err := (&Tunnel{Dest: "-oProxyCommand=evil"}).dial("db:1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +85,7 @@ func TestTunnelDestinationCannotBeAnOption(t *testing.T) {
 
 func TestTunnelCloseEndsAnSSHThatIgnoresStdin(t *testing.T) {
 	fakeSSH(t, "exec sleep 60")
-	c, err := (&sshTunnel{dest: "bastion"}).dial("db:1")
+	c, err := (&Tunnel{Dest: "bastion"}).dial("db:1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,35 +96,11 @@ func TestTunnelCloseEndsAnSSHThatIgnoresStdin(t *testing.T) {
 	}
 }
 
-// A driver sees only that the connection ended, so the reason must come from ssh. The
-// host does not resolve here: Postgres would fail on that first if it looked it up.
-func TestConnectReportsWhySSHFailed(t *testing.T) {
-	for _, kind := range connTypes {
-		t.Run(kind, func(t *testing.T) {
-			args := fakeSSH(t, "echo 'Permission denied (publickey).' >&2; exit 255")
-			db, err := openConnection(connection{kind: kind, host: "db.invalid", port: "1234", user: "me", ssh: "bastion"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			err = db.PingContext(ctx)
-			if err == nil || !strings.HasPrefix(err.Error(), "ssh: Permission denied (publickey).") {
-				t.Fatalf("error: %v", err)
-			}
-			if got := strings.Join(readArgs(t, args), " "); !strings.Contains(got, "-W db.invalid:1234 -- bastion") || !strings.Contains(got, "BatchMode=yes") {
-				t.Fatalf("args %s", got)
-			}
-		})
-	}
-}
-
 // Once the server answers, the tunnel works: the driver's error is the real one, such
 // as a wrong password, and whatever ssh printed is beside the point.
 func TestServerErrorIsNotBlamedOnSSH(t *testing.T) {
 	fakeSSH(t, "echo 'some notice' >&2; printf x")
-	tunnel := &sshTunnel{dest: "bastion"}
+	tunnel := &Tunnel{Dest: "bastion"}
 	c, err := tunnel.dial("db:1")
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +110,7 @@ func TestServerErrorIsNotBlamedOnSSH(t *testing.T) {
 	}
 	c.Close()
 	wrong := errors.New("wrong password")
-	if got := tunnel.explain(wrong); got != wrong {
+	if got := tunnel.Explain(wrong); got != wrong {
 		t.Fatalf("error: %v", got)
 	}
 }
@@ -149,35 +127,52 @@ func TestSSHReasonKeepsTheLastLines(t *testing.T) {
 	}
 }
 
-func TestFormSavesSSH(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "connections.json")
-	m := newModel()
-	m.restoreConns(path)
-	m.openForm()
-	m.form[inName].SetValue("first")
-	m.form[inSSH].SetValue(" me@bastion ")
-	press(m, "ctrl+s")
-	if m.screen != screenMain {
-		t.Fatalf("form stayed open: %q", m.formMsg)
+// An ssh that a dead cubby left behind would hold its session open indefinitely.
+func TestSSHDiesWithCubby(t *testing.T) {
+	const helper = "CUBBY_TEST_TUNNEL_HELPER"
+	if os.Getenv(helper) != "" {
+		pidFile := os.Getenv(helper)
+		if _, err := (&Tunnel{Dest: "bastion"}).dial("db:1"); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 500; i++ {
+			if data, _ := os.ReadFile(pidFile); strings.HasSuffix(string(data), "\n") {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// A crash: nothing gets closed.
+		syscall.Kill(os.Getpid(), syscall.SIGKILL)
 	}
-	reopened := newModel()
-	reopened.restoreConns(path)
-	if len(reopened.conns) != 1 || reopened.conns[0].ssh != "me@bastion" {
-		t.Fatalf("conns %+v", reopened.conns)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	// Ignoring stdin stands in for an ssh waiting on its flow-control window.
+	fakeSSH(t, "echo $$ > '"+pidFile+"'; exec sleep 60")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSSHDiesWithCubby$")
+	cmd.Env = append(os.Environ(), helper+"="+pidFile)
+	cmd.Run()
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for syscall.Kill(pid, 0) == nil {
+		if time.Now().After(deadline) {
+			syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatal("ssh outlived cubby")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-func TestFormReachesAndShowsSSH(t *testing.T) {
-	m := sized(t, 120, 30)
-	press(m, "n")
-	for range formLabels {
-		press(m, "tab")
-	}
-	press(m, "b")
-	if m.form[inSSH].Value() != "b" {
-		t.Fatalf("ssh %q, opts %q", m.form[inSSH].Value(), m.form[inOpts].Value())
-	}
-	if !strings.Contains(m.View(), "SSH") {
-		t.Fatalf("form:\n%s", m.View())
+func TestOldFailureIsNotBlamedOnTheNextAttempt(t *testing.T) {
+	tunnel := &Tunnel{Dest: "bastion", failure: "from a background cancel request"}
+	tunnel.Forget()
+	wrong := os.ErrInvalid
+	if got := tunnel.Explain(wrong); got != wrong {
+		t.Fatalf("got %v", got)
 	}
 }

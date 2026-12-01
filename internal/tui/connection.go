@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sshtunnel"
 	"database/sql"
 	"fmt"
 	"net"
@@ -114,11 +115,11 @@ func openConnection(c connection) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	var tunnel *sshTunnel
+	var tunnel *sshtunnel.Tunnel
 	var db *sql.DB
 	if c.ssh != "" {
-		tunnel = &sshTunnel{dest: c.ssh}
-		db, err = tunnel.open(driver, dsn)
+		tunnel = &sshtunnel.Tunnel{Dest: c.ssh}
+		db, err = tunnel.Open(driver, dsn)
 	} else {
 		db, err = sql.Open(driver, dsn)
 	}

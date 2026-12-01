@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"cubby/internal/sshtunnel"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
@@ -21,7 +22,7 @@ var errSessionLost = errors.New("connection was lost, so any open transaction an
 // rows to the end before the next. QueryAside is the exception, on another connection.
 type session struct {
 	db     *sql.DB
-	tunnel *sshTunnel // what connections go through, if anything
+	tunnel *sshtunnel.Tunnel // what connections go through, if anything
 
 	mu       sync.Mutex
 	conn     *sql.Conn
@@ -68,12 +69,12 @@ func (s *session) live(ctx context.Context) (*sql.Conn, error) {
 		}
 	}
 	if s.tunnel != nil {
-		s.tunnel.forget()
+		s.tunnel.Forget()
 	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		if s.tunnel != nil {
-			err = s.tunnel.explain(err)
+			err = s.tunnel.Explain(err)
 		}
 		return nil, err
 	}

@@ -1,4 +1,5 @@
-package tui
+// Package sshtunnel connects to database servers through the system's ssh client.
+package sshtunnel
 
 import (
 	"context"
@@ -18,19 +19,19 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-// sshTunnel reaches a database server through the system's ssh client, so that
+// Tunnel reaches a database server through the system's ssh client, so that
 // ~/.ssh/config, the agent, known_hosts and jump hosts all apply. Each database
 // connection runs its own "ssh -W", which opens no local port that another local user
 // could reach. Host and port in the connection are as seen from the ssh server.
-type sshTunnel struct {
-	dest string
+type Tunnel struct {
+	Dest string
 
 	mu      sync.Mutex
-	failure string // why an ssh never reached the server, until explain reports it
+	failure string // why an ssh never reached the server, until Explain reports it
 }
 
-// open prepares a database handle that dials through the tunnel. It does not connect yet.
-func (t *sshTunnel) open(driver, dsn string) (*sql.DB, error) {
+// Open prepares a database handle that dials through the tunnel. It does not connect yet.
+func (t *Tunnel) Open(driver, dsn string) (*sql.DB, error) {
 	dial := func(_ context.Context, _, addr string) (net.Conn, error) { return t.dial(addr) }
 	if driver == "pgx" {
 		cfg, err := pgx.ParseConfig(dsn)
@@ -58,7 +59,7 @@ func (t *sshTunnel) open(driver, dsn string) (*sql.DB, error) {
 // Postgres server waits for the client to speak first. So a failure shows as a read
 // error in the driver, which then closes the connection. The process must outlive the
 // driver's dial context, so it ends only when that happens.
-func (t *sshTunnel) dial(addr string) (net.Conn, error) {
+func (t *Tunnel) dial(addr string) (net.Conn, error) {
 	childIn, in, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -88,7 +89,7 @@ func (t *sshTunnel) dial(addr string) (net.Conn, error) {
 		"-o", "ServerAliveInterval=15",
 		"-W", addr,
 		// Destination is user data: it must not be read as an ssh option.
-		"--", t.dest)
+		"--", t.Dest)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = childIn, childOut, errs
 	cmd.ExtraFiles = []*os.File{childLife}
 	// A background ControlPersist master can keep stderr open after ssh exits.
@@ -110,18 +111,18 @@ const sshWatched = `(read _ <&3; kill $$) </dev/null >/dev/null 2>&1 &
 exec 3<&-
 exec ssh "$@"`
 
-// forget drops a reason left from earlier, such as a background cancel request that
+// Forget drops a reason left from earlier, such as a background cancel request that
 // failed, so that it is not blamed for the next connection attempt.
-func (t *sshTunnel) forget() {
+func (t *Tunnel) Forget() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.failure = ""
 }
 
-// explain adds what ssh printed to a failure to connect, because the driver only
+// Explain adds what ssh printed to a failure to connect, because the driver only
 // sees the connection end. dial must not clear the reason instead: when a connection
 // fails, pgx dials again in the background to send a cancel request.
-func (t *sshTunnel) explain(err error) error {
+func (t *Tunnel) Explain(err error) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.failure == "" {
@@ -170,7 +171,7 @@ type sshConn struct {
 	addr    tunnelAddr
 	cmd     *exec.Cmd
 	errs    *tailWriter
-	tunnel  *sshTunnel
+	tunnel  *Tunnel
 	spoke   atomic.Bool // the server sent something, so the tunnel works
 	once    sync.Once
 }

@@ -1,14 +1,8 @@
 package tui
 
 import (
-	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 )
 
 func TestClassifyingSQLFollowsEachServersLexer(t *testing.T) {
@@ -135,55 +129,5 @@ func TestGridCannotBeEditedWhileAQueryRuns(t *testing.T) {
 		if !strings.Contains(m.flash, "query is running") {
 			t.Fatalf("%s: flash %q", key, m.flash)
 		}
-	}
-}
-
-// An ssh that a dead cubby left behind would hold its session open indefinitely.
-func TestSSHDiesWithCubby(t *testing.T) {
-	const helper = "CUBBY_TEST_TUNNEL_HELPER"
-	if os.Getenv(helper) != "" {
-		pidFile := os.Getenv(helper)
-		if _, err := (&sshTunnel{dest: "bastion"}).dial("db:1"); err != nil {
-			t.Fatal(err)
-		}
-		for i := 0; i < 500; i++ {
-			if data, _ := os.ReadFile(pidFile); strings.HasSuffix(string(data), "\n") {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		// A crash: nothing gets closed.
-		syscall.Kill(os.Getpid(), syscall.SIGKILL)
-	}
-	pidFile := filepath.Join(t.TempDir(), "pid")
-	// Ignoring stdin stands in for an ssh waiting on its flow-control window.
-	fakeSSH(t, "echo $$ > '"+pidFile+"'; exec sleep 60")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestSSHDiesWithCubby$")
-	cmd.Env = append(os.Environ(), helper+"="+pidFile)
-	cmd.Run()
-	data, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
-		if time.Now().After(deadline) {
-			syscall.Kill(pid, syscall.SIGKILL)
-			t.Fatal("ssh outlived cubby")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-}
-
-func TestOldFailureIsNotBlamedOnTheNextAttempt(t *testing.T) {
-	tunnel := &sshTunnel{dest: "bastion", failure: "from a background cancel request"}
-	tunnel.forget()
-	wrong := os.ErrInvalid
-	if got := tunnel.explain(wrong); got != wrong {
-		t.Fatalf("got %v", got)
 	}
 }
