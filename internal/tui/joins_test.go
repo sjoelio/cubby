@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"cubby/internal/complete"
 	"cubby/internal/db"
 )
 
@@ -73,7 +74,7 @@ func TestRecentJoinsComeFirst(t *testing.T) {
 	pick("SELECT * FROM users JOIN ", "organisations ON organisations.id = users.organisation_id")
 	again := sized(t, 120, 30)
 	again.restoreConns(path)
-	want := joinHistory{"public.users": {
+	want := complete.JoinHistory{"public.users": {
 		"public.organisations(id)=(organisation_id)",
 		"public.orders(user_id)=(id)",
 	}}
@@ -82,17 +83,5 @@ func TestRecentJoinsComeFirst(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(dir, "joins.json")); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("joins.json: %v %v", info, err)
-	}
-}
-
-func TestJoinHistoryKeepsTheNewest(t *testing.T) {
-	h := joinHistory{}
-	for i := range joinsKept + 3 {
-		h.add(joinLink{"public.a", string(rune('a' + i))})
-	}
-	h.add(joinLink{"public.a", "e"})
-	got := h["public.a"]
-	if len(got) != joinsKept || got[0] != "e" || got[1] != "m" || slices.Index(got[1:], "e") >= 0 {
-		t.Fatalf("got %v", got)
 	}
 }

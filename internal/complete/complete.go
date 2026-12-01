@@ -1,52 +1,48 @@
-package tui
+// Package complete works out what fits at the cursor in a SQL statement: keywords,
+// tables, columns and joins, ranked. It also keeps the joins accepted before.
+package complete
 
 import (
-	"context"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
-
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 
 	"cubby/internal/db"
 	"cubby/internal/sqltext"
 )
 
 const (
-	kindTable    = "table"
-	kindColumn   = "column"
-	kindKeyword  = "keyword"
-	kindType     = "type"
-	kindFunction = "function"
-	kindJoin     = "join"
+	KindTable    = "table"
+	KindColumn   = "column"
+	KindKeyword  = "keyword"
+	KindType     = "type"
+	KindFunction = "function"
+	KindJoin     = "join"
 )
 
-// suggestion is one thing that can replace the word at the cursor.
-type suggestion struct {
-	text, kind string
-	link       *joinLink // for a join, what is remembered of it once accepted
+// Suggestion is one thing that can replace the word at the cursor.
+type Suggestion struct {
+	Text, Kind string
+	Link       *JoinLink // for a join, what is remembered of it once accepted
 }
 
-// completionSet is what can replace the word at the cursor.
-type completionSet struct {
-	prefix     string // the text before the cursor that accepting replaces
-	tail       string // the text after the cursor that accepting replaces
-	items      []suggestion
-	spaceAfter bool        // nothing follows on the line, so a keyword can bring its space
-	need       []*db.Table // tables in the statement whose columns are not read yet
-	needKeys   []*db.Table // tables in the statement whose foreign keys are not read yet
+// Set is what can replace the word at the cursor.
+type Set struct {
+	Prefix     string // the text before the cursor that accepting replaces
+	Tail       string // the text after the cursor that accepting replaces
+	Items      []Suggestion
+	SpaceAfter bool        // nothing follows on the line, so a keyword can bring its space
+	Need       []*db.Table // tables in the statement whose columns are not read yet
+	NeedKeys   []*db.Table // tables in the statement whose foreign keys are not read yet
 }
 
 var plainIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// identText is the text to insert for a name, quoted when SQL needs it.
-func identText(d sqltext.Dialect, name string) string {
+// IdentText is the text to insert for a name, quoted when SQL needs it.
+func IdentText(d sqltext.Dialect, name string) string {
 	if !plainIdentRe.MatchString(name) || (d == sqltext.Postgres && name != strings.ToLower(name)) || d.Reserved()[strings.ToUpper(name)] {
 		return d.Quote(name)
 	}
@@ -59,11 +55,11 @@ func nameText(d sqltext.Dialect, name string, quoted bool) string {
 	if quoted {
 		return d.Quote(name)
 	}
-	return identText(d, name)
+	return IdentText(d, name)
 }
 
-// completionText is the text to insert for a table.
-func completionText(t *db.Table, quoted bool) string {
+// CompletionText is the text to insert for a table.
+func CompletionText(t *db.Table, quoted bool) string {
 	if t.Qualified {
 		return nameText(t.Dialect, t.Schema, quoted) + "." + nameText(t.Dialect, t.Base, quoted)
 	}
@@ -123,7 +119,7 @@ func bestMatch(a, b int) int {
 
 // candidate is a name with how it matched the typed word.
 type candidate struct {
-	suggestion
+	Suggestion
 	rank int
 }
 
@@ -339,7 +335,7 @@ func qualifierTable(parts []string, refs []sqltext.TableRef, tables []*db.Table)
 // cursor, each with the join's condition: first the tables they point to, then those
 // that point to them. A table already in the query is left out, except that a table
 // can join itself once.
-func (sp spot) joinCandidates(tables []*db.Table, d sqltext.Dialect, history joinHistory, lower string, quoted, lowerWords bool) []candidate {
+func (sp spot) joinCandidates(tables []*db.Table, d sqltext.Dialect, history JoinHistory, lower string, quoted, lowerWords bool) []candidate {
 	taken := map[string]bool{} // the names that a new table cannot go by
 	uses := map[*db.Table]int{}
 	for _, r := range sp.scopeRefs {
@@ -361,18 +357,18 @@ func (sp spot) joinCandidates(tables []*db.Table, d sqltext.Dialect, history joi
 		if rank == matchNone {
 			return
 		}
-		text, toName := completionText(to, quoted), identText(d, to.Base)
+		text, toName := CompletionText(to, quoted), IdentText(d, to.Base)
 		if taken[strings.ToLower(to.Base)] {
 			alias := to.Base + "2"
 			for n := 3; taken[strings.ToLower(alias)]; n++ {
 				alias = fmt.Sprintf("%s%d", to.Base, n)
 			}
-			toName = identText(d, alias)
+			toName = IdentText(d, alias)
 			text += " " + toName
 		}
 		text += " " + onCondition(d, lowerWords, toName, r, from, toColumns, fromColumns)
 		link := newJoinLink(from, to.Schema, to.Base, toColumns, fromColumns)
-		cs = append(cs, candidate{suggestion{text, kindJoin, &link}, rank})
+		cs = append(cs, candidate{Suggestion{text, KindJoin, &link}, rank})
 	}
 	eachLink(sp.joinFrom, tables, add)
 	return history.sorted(cs)
@@ -381,7 +377,7 @@ func (sp spot) joinCandidates(tables []*db.Table, d sqltext.Dialect, history joi
 // conditionCandidates offers the condition of a join whose table is written but not
 // yet linked. The word being typed can be the table's alias, which comes first, or
 // the start of ON. The alias stays as typed: quoting it could change its meaning.
-func (sp spot) conditionCandidates(tables []*db.Table, d sqltext.Dialect, history joinHistory, word string, quoted, lowerWords bool) []candidate {
+func (sp spot) conditionCandidates(tables []*db.Table, d sqltext.Dialect, history JoinHistory, word string, quoted, lowerWords bool) []candidate {
 	joined := *sp.joined
 	to := findTable(tables, joined.Schema, joined.Name)
 	if to == nil {
@@ -404,7 +400,7 @@ func (sp spot) conditionCandidates(tables []*db.Table, d sqltext.Dialect, histor
 	}
 	name := joined.AliasSQL
 	if name == "" {
-		name = identText(d, to.Base)
+		name = IdentText(d, to.Base)
 	}
 	typesOn := !quoted && !sp.joinedAs && strings.HasPrefix("on", lower) && !taken[joined.GoesBy()]
 	onLower := lowerWords
@@ -419,11 +415,11 @@ func (sp spot) conditionCandidates(tables []*db.Table, d sqltext.Dialect, histor
 		link := newJoinLink(from, to.Schema, to.Base, toColumns, fromColumns)
 		if typesAlias {
 			text := alias + " " + onCondition(d, lowerWords, alias, r, from, toColumns, fromColumns)
-			aliased = append(aliased, candidate{suggestion{text, kindJoin, &link}, matchPrefix})
+			aliased = append(aliased, candidate{Suggestion{text, KindJoin, &link}, matchPrefix})
 		}
 		if typesOn {
 			text := onCondition(d, onLower, name, r, from, toColumns, fromColumns)
-			plain = append(plain, candidate{suggestion{text, kindJoin, &link}, matchPrefix})
+			plain = append(plain, candidate{Suggestion{text, KindJoin, &link}, matchPrefix})
 		}
 	})
 	return append(history.sorted(aliased), history.sorted(plain)...)
@@ -459,24 +455,24 @@ func onCondition(d sqltext.Dialect, lowerWords bool, toName string, r sqltext.Ta
 	}
 	fromName := r.AliasSQL
 	if fromName == "" {
-		fromName = identText(d, from.Base)
+		fromName = IdentText(d, from.Base)
 	}
 	pairs := make([]string, len(toColumns))
 	for i := range toColumns {
-		pairs[i] = toName + "." + identText(d, toColumns[i]) + " = " + fromName + "." + identText(d, fromColumns[i])
+		pairs[i] = toName + "." + IdentText(d, toColumns[i]) + " = " + fromName + "." + IdentText(d, fromColumns[i])
 	}
 	return on + " " + strings.Join(pairs, " "+and+" ")
 }
 
-// completions returns what could replace the word being typed. before and after
+// Completions returns what could replace the word being typed. before and after
 // are the query text on each side of the cursor.
-func completions(before, after string, tables []*db.Table, d sqltext.Dialect) completionSet {
-	return completionsWith(before, after, tables, d, nil)
+func Completions(before, after string, tables []*db.Table, d sqltext.Dialect) Set {
+	return CompletionsWith(before, after, tables, d, nil)
 }
 
-// completionsWith is completions with the joins accepted before, which come first.
-func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect, history joinHistory) completionSet {
-	var out completionSet
+// CompletionsWith is Completions with the joins accepted before, which come first.
+func CompletionsWith(before, after string, tables []*db.Table, d sqltext.Dialect, history JoinHistory) Set {
+	var out Set
 	toks, end, openAt := d.Lex(before)
 	var word string // the typed part of the name, without its quote
 	quoted := false
@@ -484,35 +480,35 @@ func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect
 	case sqltext.EndString, sqltext.EndComment:
 		return out
 	case sqltext.EndIdent:
-		out.prefix = before[openAt:]
-		if strings.Contains(out.prefix, "\n") {
-			return completionSet{}
+		out.Prefix = before[openAt:]
+		if strings.Contains(out.Prefix, "\n") {
+			return Set{}
 		}
 		quoted = true
 		q := string(d.IdentQuote())
-		word = strings.ReplaceAll(out.prefix[1:], q+q, q)
+		word = strings.ReplaceAll(out.Prefix[1:], q+q, q)
 		// A closing quote on this line belongs to the name being replaced.
 		line, _, _ := strings.Cut(after, "\n")
 		if i := strings.Index(line, q); i >= 0 {
-			out.tail = after[:i+1]
+			out.Tail = after[:i+1]
 		}
 	default:
-		out.prefix = before[len(strings.TrimRightFunc(before, sqltext.IsWordRune)):]
-		word = out.prefix
-		out.tail = after[:len(after)-len(strings.TrimLeftFunc(after, sqltext.IsWordRune))]
-		if out.prefix == "" {
-			if out.tail != "" {
-				return completionSet{} // Before a word: nothing was typed to complete.
+		out.Prefix = before[len(strings.TrimRightFunc(before, sqltext.IsWordRune)):]
+		word = out.Prefix
+		out.Tail = after[:len(after)-len(strings.TrimLeftFunc(after, sqltext.IsWordRune))]
+		if out.Prefix == "" {
+			if out.Tail != "" {
+				return Set{} // Before a word: nothing was typed to complete.
 			}
 		} else {
-			if r, _ := utf8.DecodeRuneInString(out.prefix); unicode.IsDigit(r) {
-				return completionSet{}
+			if r, _ := utf8.DecodeRuneInString(out.Prefix); unicode.IsDigit(r) {
+				return Set{}
 			}
 			toks = toks[:len(toks)-1]
 		}
 	}
-	rest := after[len(out.tail):]
-	out.spaceAfter = out.tail == "" && (rest == "" || rest[0] == '\n')
+	rest := after[len(out.Tail):]
+	out.SpaceAfter = out.Tail == "" && (rest == "" || rest[0] == '\n')
 
 	// Names ending in a dot qualify the word being typed.
 	var qualifier []string
@@ -544,13 +540,13 @@ func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect
 		named = qualifierTable(qualifier, sp.refs, tables)
 	}
 	for _, t := range append(slices.Clone(resolved), named) {
-		if t != nil && !t.Loaded && !t.ColumnsAsked && !slices.Contains(out.need, t) {
-			out.need = append(out.need, t)
+		if t != nil && !t.Loaded && !t.ColumnsAsked && !slices.Contains(out.Need, t) {
+			out.Need = append(out.Need, t)
 		}
 	}
 	for _, t := range resolved {
 		if !t.KeysAsked {
-			out.needKeys = append(out.needKeys, t)
+			out.NeedKeys = append(out.NeedKeys, t)
 		}
 	}
 
@@ -560,7 +556,7 @@ func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect
 		for _, t := range ts {
 			for _, c := range t.KnownColumns() {
 				if rank := matchName(lower, c); rank != matchNone {
-					cs = append(cs, candidate{suggestion{text: nameText(d, c, quoted), kind: kindColumn}, rank})
+					cs = append(cs, candidate{Suggestion{Text: nameText(d, c, quoted), Kind: KindColumn}, rank})
 				}
 			}
 		}
@@ -570,7 +566,7 @@ func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect
 		var cs []candidate
 		for _, t := range tables {
 			if rank := bestMatch(matchName(lower, t.Base), matchName(lower, t.Name)); rank != matchNone {
-				cs = append(cs, candidate{suggestion{text: completionText(t, quoted), kind: kindTable}, rank})
+				cs = append(cs, candidate{Suggestion{Text: CompletionText(t, quoted), Kind: KindTable}, rank})
 			}
 		}
 		return cs
@@ -582,7 +578,7 @@ func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect
 				continue
 			}
 			if rank := matchName(lower, t.Base); rank != matchNone {
-				cs = append(cs, candidate{suggestion{text: nameText(d, t.Base, quoted), kind: kindTable}, rank})
+				cs = append(cs, candidate{Suggestion{Text: nameText(d, t.Base, quoted), Kind: KindTable}, rank})
 			}
 		}
 		return cs
@@ -596,7 +592,7 @@ func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect
 	}
 
 	var joins, primary, secondary []candidate
-	var fitting, others []suggestion
+	var fitting, others []Suggestion
 	if qualifier != nil {
 		// After a dot: columns of what it names, or the tables of a schema.
 		if named != nil && !sp.tables {
@@ -617,14 +613,14 @@ func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect
 		case !sp.fullJoin:
 		case sp.joinSlot:
 			joins = sp.joinCandidates(tables, d, history, lower, quoted, lastKeywordLower)
-		case !quoted && out.tail == "" && (upper == "JOIN" || upper == "STRAIGHT_JOIN") &&
+		case !quoted && out.Tail == "" && (upper == "JOIN" || upper == "STRAIGHT_JOIN") &&
 			wordsOf(d).has[upper] && slices.Contains(sp.words, upper):
 			// The keyword is written but the cursor is still on it: it stays as typed.
 			joins = sp.joinCandidates(tables, d, history, "", false, word == lower)
 			for i := range joins {
-				joins[i].text = word + " " + joins[i].text
+				joins[i].Text = word + " " + joins[i].Text
 			}
-		case sp.joined != nil && (out.tail == "" || (quoted && out.tail == string(d.IdentQuote()))):
+		case sp.joined != nil && (out.Tail == "" || (quoted && out.Tail == string(d.IdentQuote()))):
 			joins = sp.conditionCandidates(tables, d, history, word, quoted, lastKeywordLower)
 		}
 		if !sp.tables && word != "" {
@@ -633,13 +629,13 @@ func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect
 		if !quoted && !sp.noWords && (word != "" || sp.wordsAlone) {
 			for _, w := range sp.words {
 				if kind := wordsOf(d).kindOf(w); kind != "" && wordFits(w, lower) {
-					fitting = append(fitting, suggestion{text: wordCase(w), kind: kind})
+					fitting = append(fitting, Suggestion{Text: wordCase(w), Kind: kind})
 				}
 			}
 			if word != "" && !sp.tables {
 				for _, it := range wordsOf(d).all {
-					if strings.HasPrefix(strings.ToLower(it.text), lower) {
-						others = append(others, suggestion{text: wordCase(it.text), kind: it.kind})
+					if strings.HasPrefix(strings.ToLower(it.Text), lower) {
+						others = append(others, Suggestion{Text: wordCase(it.Text), Kind: it.Kind})
 					}
 				}
 			}
@@ -652,11 +648,11 @@ func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect
 	slices.SortStableFunc(joins, byRank)
 	slices.SortStableFunc(primary, byRank)
 	slices.SortStableFunc(secondary, byRank)
-	var items []suggestion
+	var items []Suggestion
 	take := func(cs []candidate, starts bool) {
 		for _, c := range cs {
 			if (c.rank == matchExact || c.rank == matchPrefix) == starts {
-				items = append(items, c.suggestion)
+				items = append(items, c.Suggestion)
 			}
 		}
 	}
@@ -670,265 +666,22 @@ func completionsWith(before, after string, tables []*db.Table, d sqltext.Dialect
 
 	// Drop what is already typed, and repeats. Comparing the text to insert keeps a
 	// name that still needs its quotes: typing Users is not the same as "Users".
-	typed := out.prefix + out.tail
+	typed := out.Prefix + out.Tail
 	seen := map[string]bool{}
 	for _, it := range items {
-		key := strings.ToLower(it.text)
+		key := strings.ToLower(it.Text)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		if strings.EqualFold(it.text, typed) {
-			if out.tail != "" {
-				out.items = nil // The cursor is inside a word that is already right.
+		if strings.EqualFold(it.Text, typed) {
+			if out.Tail != "" {
+				out.Items = nil // The cursor is inside a word that is already right.
 				return out
 			}
 			continue
 		}
-		out.items = append(out.items, it)
+		out.Items = append(out.Items, it)
 	}
 	return out
-}
-
-// queryState reads the completions at the SQL box's cursor, even while hidden.
-func (m *model) queryState() completionSet {
-	lines := strings.Split(m.query.Value(), "\n")
-	row := m.query.Line()
-	if row >= len(lines) {
-		return completionSet{}
-	}
-	info := m.query.LineInfo()
-	current := []rune(lines[row])
-	col := min(info.StartColumn+info.ColumnOffset, len(current))
-	before := strings.Join(append(lines[:row:row], string(current[:col])), "\n")
-	after := strings.Join(append([]string{string(current[col:])}, lines[row+1:]...), "\n")
-	return completionsWith(before, after, m.tables, m.dialect(), m.joinHistory())
-}
-
-// queryCompletions returns what the SQL box offers at its cursor.
-func (m *model) queryCompletions() completionSet {
-	if m.suggHidden {
-		return completionSet{}
-	}
-	return m.queryState()
-}
-
-// acceptCompletion replaces the word being typed with item. A keyword brings its
-// space, so that what follows it is offered at once.
-func (m *model) acceptCompletion(c completionSet, item suggestion) tea.Cmd {
-	for range []rune(c.tail) {
-		m.query, _ = m.query.Update(tea.KeyMsg{Type: tea.KeyDelete})
-	}
-	for range []rune(c.prefix) {
-		m.query, _ = m.query.Update(tea.KeyMsg{Type: tea.KeyBackspace})
-	}
-	if item.link != nil {
-		m.rememberJoin(*item.link)
-	}
-	addSpace := c.spaceAfter && (item.kind == kindKeyword || item.kind == kindType)
-	text := item.text
-	if addSpace {
-		text += " "
-	}
-	// Paste keeps the textarea from reading words like "end" or "left" as keys.
-	var cmd tea.Cmd
-	m.query, cmd = m.query.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text), Paste: true})
-	m.suggIdx, m.suggHidden, m.suggSpace = 0, !addSpace, addSpace
-	return cmd
-}
-
-// absorbAddedSpace keeps habits working after a keyword brought its own space: a
-// typed space is not doubled, and punctuation closes up to the word. It reports
-// whether nothing is left of msg.
-func (m *model) absorbAddedSpace(msg tea.KeyMsg) (tea.KeyMsg, bool) {
-	if !m.suggSpace {
-		return msg, false
-	}
-	m.suggSpace = false
-	if msg.Paste || (msg.Type != tea.KeyRunes && msg.Type != tea.KeySpace) || len(msg.Runes) == 0 {
-		return msg, false
-	}
-	switch msg.Runes[0] {
-	case ' ':
-		msg.Runes = msg.Runes[1:]
-		return msg, len(msg.Runes) == 0
-	case ';', ',', ')':
-		m.query, _ = m.query.Update(tea.KeyMsg{Type: tea.KeyBackspace})
-	}
-	return msg, false
-}
-
-// columnsMsg carries columns read for completion.
-type columnsMsg struct {
-	columns map[*db.Table][]string
-}
-
-// fetchColumns reads the columns of tables the statement names, once per table.
-// Failing leaves those tables without column completion until the next reload: it
-// must not interrupt typing.
-func (m *model) fetchColumns() tea.Cmd {
-	need := m.queryState().need
-	if len(need) == 0 || m.db == nil {
-		return nil
-	}
-	type target struct {
-		table               *db.Table
-		query, schema, base string
-	}
-	targets := make([]target, len(need))
-	for i, t := range need {
-		t.ColumnsAsked = true
-		targets[i] = target{t, t.Dialect.ColumnsSQL(), t.Schema, t.Base}
-	}
-	sess, parent := m.db, m.asideCtx
-	return m.spawn(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-		defer cancel()
-		found := map[*db.Table][]string{}
-		for _, t := range targets {
-			rows, err := sess.QueryAside(ctx, t.query, t.schema, t.base)
-			if err != nil {
-				continue
-			}
-			if _, data, _, err := db.ReadRows(rows, 0, nil); err == nil {
-				names := make([]string, len(data))
-				for i, r := range data {
-					names[i] = r[0]
-				}
-				found[t.table] = names
-			}
-		}
-		return columnsMsg{found}
-	})
-}
-
-// applyColumns stores columns that were read. The list changes under the cursor, so
-// the selection returns to its top.
-func (m *model) applyColumns(msg columnsMsg) {
-	for t, names := range msg.columns {
-		t.ListedColumns = names
-	}
-	if len(msg.columns) > 0 {
-		m.suggIdx = 0
-	}
-}
-
-// foreignKeysMsg carries foreign keys read for completion.
-type foreignKeysMsg struct {
-	keys map[*db.Table][]db.ForeignKey
-}
-
-// fetchForCompletion reads what completion lacks about the tables the statement names.
-func (m *model) fetchForCompletion() tea.Cmd {
-	return tea.Batch(m.fetchColumns(), m.fetchForeignKeys())
-}
-
-// fetchForeignKeys reads the foreign keys of tables the statement names, once per
-// table. Like fetchColumns, it stays silent on failure: joins are then offered
-// without a condition, as plain tables.
-func (m *model) fetchForeignKeys() tea.Cmd {
-	need := m.queryState().needKeys
-	if len(need) == 0 || m.db == nil {
-		return nil
-	}
-	type target struct {
-		table               *db.Table
-		query, schema, base string
-	}
-	targets := make([]target, len(need))
-	for i, t := range need {
-		t.KeysAsked = true
-		targets[i] = target{t, t.Dialect.ForeignKeysSQL(), t.Schema, t.Base}
-	}
-	sess, parent := m.db, m.asideCtx
-	return m.spawn(func() tea.Msg {
-		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-		defer cancel()
-		found := map[*db.Table][]db.ForeignKey{}
-		for _, t := range targets {
-			rows, err := sess.QueryAside(ctx, t.query, t.schema, t.base, t.schema, t.base)
-			if err != nil {
-				continue
-			}
-			if _, data, _, err := db.ReadRows(rows, 0, nil); err == nil {
-				found[t.table] = db.ForeignKeysFrom(data)
-			}
-		}
-		return foreignKeysMsg{found}
-	})
-}
-
-// applyForeignKeys stores keys that were read. The list changes under the cursor, so
-// the selection returns to its top.
-func (m *model) applyForeignKeys(msg foreignKeysMsg) {
-	for t, keys := range msg.keys {
-		t.ForeignKeys = keys
-	}
-	if len(msg.keys) > 0 {
-		m.suggIdx = 0
-	}
-}
-
-// viewQueryHeader is the SQL label, with the selected completion's place in the list.
-func (m *model) viewQueryHeader() string {
-	label := muted.Render("SQL")
-	items := m.queryCompletions().items
-	if len(items) == 0 {
-		return label
-	}
-	return label + muted.Render(fmt.Sprintf("  %d/%d", m.suggIdx%len(items)+1, len(items)))
-}
-
-const (
-	popupRows      = 6
-	popupNameWidth = 72 // room for a join's condition
-	popupKindWidth = 8  // "function"
-)
-
-// withCompletions draws the completion list over the rows above the SQL box, lined
-// up with the word being typed. The textarea does not tell how far it has scrolled,
-// so the list sits above the box rather than next to the cursor's row.
-func (m *model) withCompletions(view string) string {
-	if m.focus != focusQuery {
-		return view
-	}
-	set := m.queryCompletions()
-	if len(set.items) == 0 {
-		return view
-	}
-	const padding = 3 // around the name, and between it and the kind
-	left := sidebarWidth + 1
-	boxWidth := m.w - sidebarWidth - 2
-	selected := m.suggIdx % len(set.items)
-	rows := min(popupRows, len(set.items), m.gridHeight()-1)
-	first := max(selected-rows+1, 0)
-	shown := set.items[first : first+rows]
-
-	// A name comes from the server, so it must not reach the terminal as it is.
-	nameWidth := 1
-	for _, it := range shown {
-		nameWidth = max(nameWidth, lipgloss.Width(sqltext.Printable(it.text)))
-	}
-	nameWidth = min(nameWidth, popupNameWidth, boxWidth-popupKindWidth-padding)
-	width := nameWidth + popupKindWidth + padding
-
-	gutter := max(boxWidth-m.query.Width(), 0)
-	x := left + gutter + m.query.LineInfo().CharOffset - lipgloss.Width(set.prefix)
-	x = max(min(x, m.w-1-width), left)
-
-	lines := strings.Split(view, "\n")
-	top := 1 + m.gridHeight() - rows // Below the title, ending on the row above the box.
-	for i, it := range shown {
-		name := fit(sqltext.Printable(it.text), nameWidth)
-		kind := fit(it.kind, popupKindWidth)
-		var row string
-		if first+i == selected {
-			row = lipgloss.NewStyle().Foreground(cInk).Background(cCyan).Bold(true).Render(" " + name + " " + kind + " ")
-		} else {
-			row = fg.Background(cRowBg).Render(" "+name+" ") + muted.Background(cRowBg).Render(kind+" ")
-		}
-		y := top + i
-		lines[y] = ansi.Truncate(lines[y], x, "") + row + ansi.TruncateLeft(lines[y], x+width, "")
-	}
-	return strings.Join(lines, "\n")
 }

@@ -115,7 +115,7 @@ func (m *model) viewStatus() string {
 			clear = key("^L", "restore")
 		}
 		hints = []string{key("⌘↵ ^R", "run"), clear, key("enter", "new line"), key("esc", "back")}
-		if len(m.queryCompletions().items) > 0 {
+		if len(m.queryCompletions().Items) > 0 {
 			hints = []string{key("tab", "complete"), key("↑ ↓", "pick"), key("esc", "hide"), key("⌘↵ ^R", "run"), clear}
 		}
 	case m.focus == focusSearch:

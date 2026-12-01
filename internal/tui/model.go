@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"cubby/internal/complete"
 	"cubby/internal/db"
 	"cubby/internal/sqltext"
 )
@@ -46,15 +47,15 @@ type model struct {
 	focus  focusArea
 
 	conns      []db.Connection
-	connsPath  string                 // the file that keeps conns; empty means they are not saved
-	secrets    map[string]string      // the passwords that the keychain holds, by secretKey
-	joins      map[string]joinHistory // the joins last accepted, by connection name
-	joinsPath  string                 // the file that keeps joins; empty means they are not saved
-	activeConn int                    // -1 until a connection opens
-	browsing   bool                   // the session has no default schema, so schemas are listed
-	databases  bool                   // what browsing lists are the server's databases, not schemas
-	schemas    []string               // only while browsing
-	schema     string                 // the schema whose tables are listed while browsing, if any
+	connsPath  string                          // the file that keeps conns; empty means they are not saved
+	secrets    map[string]string               // the passwords that the keychain holds, by secretKey
+	joins      map[string]complete.JoinHistory // the joins last accepted, by connection name
+	joinsPath  string                          // the file that keeps joins; empty means they are not saved
+	activeConn int                             // -1 until a connection opens
+	browsing   bool                            // the session has no default schema, so schemas are listed
+	databases  bool                            // what browsing lists are the server's databases, not schemas
+	schemas    []string                        // only while browsing
+	schema     string                          // the schema whose tables are listed while browsing, if any
 	tables     []*db.Table
 	search     textinput.Model // filters the tables in the sidebar
 	sideCursor int

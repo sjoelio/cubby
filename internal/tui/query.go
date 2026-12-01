@@ -33,7 +33,7 @@ type scriptResult struct {
 
 func (m *model) updateQuery(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	set := m.queryCompletions()
-	items := set.items
+	items := set.Items
 	switch msg.String() {
 	case "esc":
 		if len(items) > 0 {

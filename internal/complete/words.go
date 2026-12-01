@@ -1,4 +1,4 @@
-package tui
+package complete
 
 import (
 	"slices"
@@ -104,7 +104,7 @@ var (
 
 // The word lists per dialect, built once.
 type wordList struct {
-	all       []suggestion // every word, in ranking order
+	all       []Suggestion // every word, in ranking order
 	functions []string
 	types     []string
 	has       map[string]bool
@@ -124,14 +124,14 @@ func newWordList(keywords, types, functions []string) *wordList {
 				if !l.has[w] {
 					l.has[w] = true
 					l.kind[w] = kind
-					l.all = append(l.all, suggestion{text: w, kind: kind})
+					l.all = append(l.all, Suggestion{Text: w, Kind: kind})
 				}
 			}
 		}
 	}
-	add(kindKeyword, commonKeywords, keywords)
-	add(kindType, commonTypes, types)
-	add(kindFunction, commonFunctions, functions)
+	add(KindKeyword, commonKeywords, keywords)
+	add(KindType, commonTypes, types)
+	add(KindFunction, commonFunctions, functions)
 	l.functions = slices.Concat(commonFunctions, functions)
 	l.types = slices.Concat(commonTypes, types)
 	return l
@@ -149,7 +149,7 @@ func (l *wordList) kindOf(word string) string {
 			return ""
 		}
 	}
-	return kindKeyword
+	return KindKeyword
 }
 
 // wordFits reports whether a lower-case typed word leads to w. Typing towards JOIN

@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"cubby/internal/complete"
 	"cubby/internal/db"
 	"cubby/internal/sqltext"
 )
@@ -393,7 +394,7 @@ func TestServers(t *testing.T) {
 				press(m, "/")
 				m.query.SetValue("")
 				press(m, "SELECT * FROM ord")
-				if items := m.queryCompletions().items; len(items) == 0 || items[0].text != order {
+				if items := m.queryCompletions().Items; len(items) == 0 || items[0].Text != order {
 					t.Fatalf("completions = %v", items)
 				}
 				press(m, "esc", "esc")
@@ -415,14 +416,14 @@ func TestServers(t *testing.T) {
 				}
 				for _, w := range words {
 					lower := strings.ToLower(w[0])
-					if got := identText(d, lower); got == lower {
+					if got := complete.IdentText(d, lower); got == lower {
 						t.Errorf("%s is reserved on the server, but stays unquoted", w[0])
 					}
 				}
 			})
 
 			t.Run("every join offered runs on the server", func(t *testing.T) {
-				_, items := complete("SELECT * FROM cubby_users a J", "", nil, d)
+				_, items := completeAt("SELECT * FROM cubby_users a J", "", nil, d)
 				joins := slices.DeleteFunc(items, func(s string) bool { return !strings.HasSuffix(s, "JOIN") })
 				if len(joins) < 10 {
 					t.Fatalf("only %v", joins)
@@ -454,7 +455,7 @@ func TestServers(t *testing.T) {
 				press(m, "/")
 				m.query.SetValue("")
 				press(m, "SELECT * FROM cubby_orders o WHERE o.tot")
-				if items := m.queryCompletions().items; len(items) == 0 || items[0].text != "total" {
+				if items := m.queryCompletions().Items; len(items) == 0 || items[0].Text != "total" {
 					t.Fatalf("completions = %v", items)
 				}
 				press(m, "tab")
@@ -1072,7 +1073,7 @@ func TestServers(t *testing.T) {
 				if !strings.Contains(m.viewTitle(), "cubby_other") {
 					t.Fatalf("title: %s", m.viewTitle())
 				}
-				if got := completionText(openNamed(t, m, "same"), false); got != "same" {
+				if got := complete.CompletionText(openNamed(t, m, "same"), false); got != "same" {
 					t.Fatalf("completion = %q", got)
 				}
 
@@ -1590,4 +1591,13 @@ func scalarErr(ctx context.Context, m *model, query string) string {
 		return ""
 	}
 	return out[0][0]
+}
+
+// completeAt returns the text of each completion.
+func completeAt(before, after string, tables []*db.Table, d sqltext.Dialect) (prefix string, items []string) {
+	set := complete.Completions(before, after, tables, d)
+	for _, it := range set.Items {
+		items = append(items, it.Text)
+	}
+	return set.Prefix, items
 }
